@@ -16,7 +16,7 @@
 # While running, pressing the power button exits back to the Kindle UI.
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/mnt/us/libkh/bin
-VERSION=2.068
+VERSION=2.069
 
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 . "$DIR/meteoalarmkindle.conf"
@@ -124,6 +124,10 @@ load_lang() {
 		T_AQILV="Good|Fair|Moderate|Poor|Very poor|Extremely poor"
 		T_M_FLIP="Rotate screen 180°" T_M_VIEW="View:" T_V_SIMPLE=simple T_V_LIST="5-day list"
 		T_M_ORIENT="Orientation:" T_O_P=portrait T_O_L=landscape T_M_REFRESH="Refresh weather"
+		T_AZI="TODAY AT A GLANCE" T_GOOD="Good hours outside (approx.)" T_NIGHT=Tonight T_FROST=Frost
+		T_GUSTS=Gusts T_WARMN="Tropical night" T_NLOW=Low T_AT=at T_NOGOOD="not today" T_TMR=tomorrow
+		T_NOGOODT="not tomorrow" T_NORAIN="none in the next %s h" T_DAY2S="DAY AFT."
+		T_GOODS="Good hours outside" T_HUMS="hum." T_PROTECTS="Protection ON"
 		T_M_TEMP="Temperature:" T_M_CLOCK="Clock:" T_M_LANG="Language: Romanian" T_M_PROT_OFF="Protection ${CHARGE_LIMIT:-80}%: turn off" T_M_PROT_ON="Protection ${CHARGE_LIMIT:-80}%: turn on"
 	else
 		UI_LANG=ro
@@ -145,6 +149,10 @@ load_lang() {
 		T_AQILV="Bun|Acceptabil|Moderat|Slab|Foarte slab|Extrem de slab"
 		T_M_FLIP="Întoarce ecranul 180°" T_M_VIEW="Vedere:" T_V_SIMPLE=simplă T_V_LIST="listă 5 zile"
 		T_M_ORIENT="Orientare:" T_O_P=portret T_O_L=peisaj T_M_REFRESH="Actualizează vremea"
+		T_AZI="AZI PE SCURT" T_GOOD="Ore bune afară (orientativ)" T_NIGHT=Noaptea T_FROST=Îngheț
+		T_GUSTS=Rafale T_WARMN="Noapte tropicală" T_NLOW=Minima T_AT=la T_NOGOOD="nu azi" T_TMR=mâine
+		T_NOGOODT="nu mâine" T_NORAIN="nu în următoarele %s ore" T_DAY2S="POIM."
+		T_GOODS="Ore bune afară" T_HUMS="umid." T_PROTECTS="Protecție ON"
 		T_M_TEMP="Temperatura:" T_M_CLOCK="Ora:" T_M_LANG="Limba: engleză" T_M_PROT_OFF="Protecție ${CHARGE_LIMIT:-80}%: oprește" T_M_PROT_ON="Protecție ${CHARGE_LIMIT:-80}%: pornește"
 	fi
 	# Units: temperature (C or F) and clock (24 h or 12 h with AM/PM).
@@ -207,7 +215,7 @@ json_arr() {
 # hours ago (2.5 to 4 h) tells rising (+1 hPa or more), falling (-1) or steady. Sets ptr and
 # rounds press.
 press_trend() {
-	ptr=""
+	ptr="" ptd=""
 	[ -n "$press" ] || return 0
 	pnow=$(date +%s)
 	ptr=$(awk -v now="$pnow" -v p="$press" '
@@ -223,14 +231,14 @@ press_trend() {
 # high/low and the day's highest precipitation probability, as W_D_* lines.
 # wx_days TIMES CODES MAXS MINS POPS
 wx_days() {
-	awk -v times="$1" -v codes="$2" -v maxs="$3" -v mins="$4" -v pops="$5" '
+	awk -v times="$1" -v codes="$2" -v maxs="$3" -v mins="$4" -v pops="$5" -v gusts="$6" '
 		function r(v,  x) { x = sprintf("%.0f", v); return (x == "-0") ? "0" : x }
 		BEGIN {
 			split("0 3 2 5 0 3 5 1 4 6 2 4", off, " ")
 			split("Dum Lun Mar Mie Joi Vin Sâm", name, " ")
 			n = split(times, t, ","); split(codes, c, ","); split(maxs, hi, ",")
-			split(mins, lo, ","); split(pops, p, ",")
-			ds = ""; dd = ""; cs = ""; his = ""; los = ""; ps = ""
+			split(mins, lo, ","); split(pops, p, ","); ng = split(gusts, g, ",")
+			ds = ""; dd = ""; cs = ""; his = ""; los = ""; ps = ""; gs = ""
 			for (i = 2; i <= n; i++) {
 				if (hi[i] == "null" || lo[i] == "null") continue
 				gsub(/"/, "", t[i])
@@ -247,9 +255,66 @@ wx_days() {
 				ds = ds sep name[w + 1]
 				dd = dd sep dm
 				cs = cs sep cv; his = his sep hv; los = los sep lv; ps = ps sep pv
+				# Highest gust of the day, km/h ("-" when unknown, as from MET Norway).
+				gv = (i <= ng && g[i] != "null" && g[i] != "") ? sprintf("%.0f", g[i]) : "-"
+				gs = gs sep gv
 			}
 			printf "W_D_DAYS=\"%s\"\nW_D_DATES=\"%s\"\nW_D_CODES=\"%s\"\n", ds, dd, cs
-			printf "W_D_MAX=\"%s\"\nW_D_MIN=\"%s\"\nW_D_POP=\"%s\"\n", his, los, ps
+			printf "W_D_MAX=\"%s\"\nW_D_MIN=\"%s\"\nW_D_POP=\"%s\"\nW_D_GUST=\"%s\"\n", his, los, ps, gs
+		}'
+}
+
+# Hourly array cut to the precipitation window: harr KEY (the forecast has 36 hours).
+harr() {
+	json_arr "$hourly" "$1" | cut -d, -f1-"${RAIN_LOOKAHEAD_HOURS:-12}"
+}
+
+# "Today at a glance" for the portrait (v2.069), from the hourly forecast (36 h, the first
+# entry is this hour). Good hours outside (approximate): the longest run of hours in the
+# current daylight period (or the next one, if it is night now) that are dry (probability
+# under GOOD_POP %, under 0.1 mm, no precipitation code) and calm (gusts under GOOD_GUST
+# km/h). Tonight: the current night (or the next one): the lowest temperature and its hour,
+# and the highest gust.
+# wx_glance TIMES TEMPS GUSTS IS_DAY PROBS AMTS CODES -> W_GOOD ("12:00–15:00", "none" or
+# empty), W_GOOD_TMR (1: that daylight period is tomorrow), W_NIGHT ("TMIN HH:00 GUST" or empty)
+wx_glance() {
+	awk -v times="$1" -v temps="$2" -v gusts="$3" -v isd="$4" -v probs="$5" -v amts="$6" -v codes="$7" \
+		-v gpop="${GOOD_POP:-30}" -v ggust="${GOOD_GUST:-40}" '
+		function hh(i, add,  h) { h = (substr(T[i], 12, 2) + add) % 24; return sprintf("%02d:00", h) }
+		BEGIN {
+			n = split(times, T, ","); split(temps, TP, ","); ng = split(gusts, G, ",")
+			split(isd, D, ","); split(probs, P, ","); split(amts, A, ","); split(codes, C, ",")
+			for (i = 1; i <= n; i++) gsub(/"/, "", T[i])
+			good = ""; tmr = 0; night = ""
+			s = 0
+			for (i = 1; i <= n; i++) if (D[i] == 1) { s = i; break }
+			if (s > 0) {
+				e = s
+				while (e < n && D[e + 1] == 1) e++
+				bl = 0; bs = 0; cl = 0; cs = 0
+				for (i = s; i <= e; i++) {
+					ok = (P[i] != "null" && P[i] + 0 < gpop && A[i] + 0 < 0.1 && C[i] + 0 < 50)
+					if (ok && i <= ng && G[i] != "null" && G[i] + 0 >= ggust) ok = 0
+					if (ok) { if (cl == 0) cs = i; cl++; if (cl > bl) { bl = cl; bs = cs } }
+					else cl = 0
+				}
+				if (substr(T[s], 1, 10) != substr(T[1], 1, 10)) tmr = 1
+				if (bl > 0) good = hh(bs, 0) "–" hh(bs + bl - 1, 1)
+				else good = "none"
+			}
+			s = 0
+			for (i = 1; i <= n; i++) if (D[i] == 0 && D[i] != "") { s = i; break }
+			if (s > 0) {
+				e = s
+				while (e < n && D[e + 1] == 0) e++
+				mi = s; gm = -1
+				for (i = s; i <= e; i++) {
+					if (TP[i] != "null" && TP[i] + 0 < TP[mi] + 0) mi = i
+					if (i <= ng && G[i] != "null" && G[i] + 0 > gm) gm = G[i] + 0
+				}
+				if (TP[mi] != "null" && TP[mi] != "") night = sprintf("%.1f", TP[mi]) " " hh(mi, 0) " " ((gm < 0) ? "-" : sprintf("%.0f", gm))
+			}
+			printf "W_GOOD=\"%s\"\nW_GOOD_TMR=%d\nW_NIGHT=\"%s\"\n", good, tmr, night
 		}'
 }
 
@@ -302,6 +367,7 @@ wx_save() {
 		echo "W_CLOUD=${cloud:-}"
 		echo "W_FEELS=${feels:-}"
 		echo "W_WIND=${wind:-}"
+		echo "W_GUST=${gust:-}"
 		echo "W_TMAX=$tmax"
 		echo "W_TMIN=$tmin"
 		echo "W_SUNRISE=$sunrise"
@@ -310,8 +376,10 @@ wx_save() {
 		echo "W_HUM=$hum"
 		echo "W_PRESS=$press"
 		echo "W_PRESS_TR=$ptr"
+		echo "W_PRESS_D=$ptd"
 		echo "$rain"
 		echo "$days"
+		echo "$glance"
 		echo "W_SOURCE=$1"
 		echo "W_FETCHED=$(date +%s)"
 	} >"$WEATHER_ENV.tmp" && mv "$WEATHER_ENV.tmp" "$WEATHER_ENV"
@@ -322,10 +390,14 @@ fetch_weather() {
 	mkdir -p "$STATE"
 	tz_enc=$(echo "$TZ_IANA" | sed 's#/#%2F#g')
 	url="http://api.open-meteo.com/v1/forecast?latitude=$LATITUDE&longitude=$LONGITUDE"
-	url="$url&current=temperature_2m,weather_code,precipitation,is_day,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,apparent_temperature,wind_speed_10m,relative_humidity_2m,pressure_msl"
-	url="$url&hourly=precipitation_probability,precipitation,weather_code,snowfall,pressure_msl"
-	url="$url&daily=temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max,sunrise,sunset,uv_index_max"
-	url="$url&forecast_days=6&forecast_hours=$RAIN_LOOKAHEAD_HOURS&timezone=$tz_enc"
+	url="$url&current=temperature_2m,weather_code,precipitation,is_day,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,apparent_temperature,wind_speed_10m,wind_gusts_10m,relative_humidity_2m,pressure_msl"
+	url="$url&hourly=precipitation_probability,precipitation,weather_code,snowfall,pressure_msl,temperature_2m,wind_gusts_10m,is_day"
+	url="$url&daily=temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max,sunrise,sunset,uv_index_max,wind_gusts_10m_max"
+	# 36 hours (v2.069) for the portrait's "today at a glance" (good hours outside, tonight); the
+	# precipitation boxes still use only the first RAIN_LOOKAHEAD_HOURS (harr).
+	fh=36
+	[ "${RAIN_LOOKAHEAD_HOURS:-12}" -gt "$fh" ] && fh=$RAIN_LOOKAHEAD_HOURS
+	url="$url&forecast_days=6&forecast_hours=$fh&timezone=$tz_enc"
 	[ -n "$MODEL" ] && url="$url&models=$MODEL"
 
 	json=$STATE/weather.json
@@ -349,6 +421,7 @@ fetch_weather() {
 	cloud_high=$(json_num "$cur" cloud_cover_high)
 	feels=$(json_num "$cur" apparent_temperature)
 	wind=$(json_num "$cur" wind_speed_10m)
+	gust=$(json_num "$cur" wind_gusts_10m)
 	hum=$(json_num "$cur" relative_humidity_2m)
 	press=$(json_num "$cur" pressure_msl)
 	if [ -z "$temp" ] || [ -z "$code" ]; then
@@ -396,7 +469,7 @@ fetch_weather() {
 		[ -n "$wet" ] && code=$wet
 		;;
 	esac
-	log "weather: model=${MODEL:-best_match} precip=$precip hour_mm=$hp hour_pop=$hpop% temp=$temp feels=$feels wind=$wind cloud=${cloud}% low=${cloud_low}% mid=${cloud_mid}% high=${cloud_high}% sky=${sky}% model_code=$raw_code shown_code=$code day=$is_day hum=${hum}% press=$press"
+	log "weather: model=${MODEL:-best_match} precip=$precip hour_mm=$hp hour_pop=$hpop% temp=$temp feels=$feels wind=$wind gust=$gust cloud=${cloud}% low=${cloud_low}% mid=${cloud_mid}% high=${cloud_high}% sky=${sky}% model_code=$raw_code shown_code=$code day=$is_day hum=${hum}% press=$press"
 
 	tmax=$(json_arr "$daily" temperature_2m_max | cut -d, -f1)
 	tmin=$(json_arr "$daily" temperature_2m_min | cut -d, -f1)
@@ -415,7 +488,9 @@ fetch_weather() {
 	case $pfc in
 	"" | null) ;;
 	*) [ -n "$press" ] && ptr=$(awk -v a="$press" -v b="$pfc" 'BEGIN { d = b - a; print (d >= 1) ? 1 : (d <= -1) ? 3 : 2 }')
-		log "pressure: now $press, in 4 h $pfc hPa, outlook $ptr" ;;
+		# The change in hPa (signed, rounded), for the landscape pressure box.
+		ptd=$(awk -v a="$press" -v b="$pfc" 'BEGIN { d = b - a; printf "%d", (d < 0) ? d - 0.5 : d + 0.5 }')
+		log "pressure: now $press, in 4 h $pfc hPa, outlook $ptr, change $ptd" ;;
 	esac
 
 	# The next five days (today, the first entry, is skipped): weekday names and day of the
@@ -423,14 +498,19 @@ fetch_weather() {
 	# and the day's highest precipitation probability.
 	days=$(wx_days "$(json_arr "$daily" time)" "$(json_arr "$daily" weather_code)" \
 		"$(json_arr "$daily" temperature_2m_max)" "$(json_arr "$daily" temperature_2m_min)" \
-		"$(json_arr "$daily" precipitation_probability_max)")
+		"$(json_arr "$daily" precipitation_probability_max)" "$(json_arr "$daily" wind_gusts_10m_max)")
 
 	# Per-hour series for the precipitation chart (hour, probability, wet flag, snow flag), the
 	# first wet hour, the hour that wet run ends (empty if it outlasts the window), the max
 	# probability, and whether most wet hours bring snow (W_SNOW_MAJ=1).
-	rain=$(wx_rain "$(json_arr "$hourly" time)" "$(json_arr "$hourly" precipitation_probability)" \
-		"$(json_arr "$hourly" precipitation)" "$(json_arr "$hourly" weather_code)" \
-		"$(json_arr "$hourly" snowfall)")
+	rain=$(wx_rain "$(harr time)" "$(harr precipitation_probability)" \
+		"$(harr precipitation)" "$(harr weather_code)" "$(harr snowfall)")
+
+	# Portrait "today at a glance" (v2.069): good hours outside and tonight, over 36 hours.
+	glance=$(wx_glance "$(json_arr "$hourly" time)" "$(json_arr "$hourly" temperature_2m)" \
+		"$(json_arr "$hourly" wind_gusts_10m)" "$(json_arr "$hourly" is_day)" \
+		"$(json_arr "$hourly" precipitation_probability)" "$(json_arr "$hourly" precipitation)" \
+		"$(json_arr "$hourly" weather_code)")
 
 	wx_save om
 	return 0
@@ -544,7 +624,7 @@ fetch_met() {
 			if (cur == 0 || t <= now + 1800) {
 				{
 					cur = n; c_t = TA[n]; c_p = num(ins, "air_pressure_at_sea_level"); c_c = num(ins, "cloud_area_fraction")
-					c_h = num(ins, "relative_humidity"); c_w = num(ins, "wind_speed")
+					c_h = num(ins, "relative_humidity"); c_w = num(ins, "wind_speed"); c_g = num(ins, "wind_speed_of_gust")
 					c_l = num(ins, "cloud_area_fraction_low"); c_m = num(ins, "cloud_area_fraction_medium")
 				}
 			}
@@ -560,6 +640,8 @@ fetch_met() {
 			if (cs ~ /_day$/) isd = 1; else if (cs ~ /_(night|polartwilight)$/) isd = 0; else isd = ""
 			pr = A1[cur]; if (pr == "") pr = 0
 			printf "temp=%.1f\ncode=%d\nprecip=%.1f\nis_day=%s\ncloud=%.0f\nmws=%s\nwind=%.1f\nhum=%.0f\npress=%s\nmsym=%s\nmlow=%s\nmmid=%s\n", c_t, cc, pr, isd, c_c, c_w, c_w * 3.6, c_h, c_p, cs, c_l, c_m
+			# Gusts (m/s) are not always in the answer: empty then, so no wind icon.
+			if (c_g == "") print "gust="; else printf "gust=%.1f\n", c_g * 3.6
 			# Next 12 hours (entries with a 1-hour block), for the chart.
 			k = 0; ht = ""; hp = ""; ha_ = ""; hc = ""; hs = ""
 			for (i = cur; i <= n && k < hours; i++) {
@@ -635,8 +717,8 @@ fetch_met() {
 	[ -n "$is_day" ] || is_day=$(sed -n 's/^W_IS_DAY=//p' "$WEATHER_ENV" 2>/dev/null)
 	feels=$(awk -v t="$temp" -v h="$hum" -v w="$mws" 'BEGIN {
 		e = h / 100 * 6.105 * exp(17.27 * t / (237.7 + t)); printf "%.1f", t + 0.33 * e - 0.70 * w - 4.00 }' 2>/dev/null)
-	uv="" raw_code=$code sky=""
-	log "met: via $via, symbol=$msym temp=$temp feels=$feels wind=$wind cloud=${cloud}% low=${mlow}% mid=${mmid}% shown_code=$code day=$is_day hum=${hum}% press=$press sun=$sunrise-$sunset"
+	uv="" raw_code=$code sky="" glance=""
+	log "met: via $via, symbol=$msym temp=$temp feels=$feels wind=$wind gust=$gust cloud=${cloud}% low=${mlow}% mid=${mmid}% shown_code=$code day=$is_day hum=${hum}% press=$press sun=$sunrise-$sunset"
 	press_trend
 	rain=$(wx_rain "$h_t" "$h_p" "$h_a" "$h_c" "$h_s")
 	days=$(wx_days "$d_t" "$d_c" "$d_x" "$d_n" "$d_p")
@@ -1002,6 +1084,10 @@ ro_date() {
 	echo "$rd_wd, $rd_d $rd_mo"
 }
 
+# describe CODE IS_DAY [GUST_KMH]: sets ICON, DESC and WET_NOW for a WMO weather code.
+# Icons (v2.069): clear/partly have a -day/-night version; 65 and 82 = heavy-rain, 66-69 =
+# sleet, 96/99 = hail. A dry code (0-3, 45, 48) with gusts of WIND_GUST km/h or more (50 by
+# default) shows the wind icon and "Vânt puternic". Without GUST (the next days) no wind icon.
 describe() {
 	code=$1
 	day=$2
@@ -1017,20 +1103,30 @@ describe() {
 	56 | 57) ICON=drizzle; DESC="Burniță înghețată" ;;
 	61) ICON=rain; DESC="Ploaie slabă" ;;
 	63) ICON=rain; DESC="Ploaie" ;;
-	65) ICON=rain; DESC="Ploaie intensă" ;;
-	66 | 67) ICON=rain; DESC="Ploaie înghețată" ;;
-	68 | 69) ICON=snow; DESC="Lapoviță" ;; # only from MET Norway (sleet)
+	65) ICON=heavy-rain; DESC="Ploaie intensă" ;;
+	66 | 67) ICON=sleet; DESC="Ploaie înghețată" ;;
+	68 | 69) ICON=sleet; DESC="Lapoviță" ;; # only from MET Norway (sleet)
 	71) ICON=snow; DESC="Ninsoare slabă" ;;
 	73) ICON=snow; DESC="Ninsoare" ;;
 	75) ICON=snow; DESC="Ninsoare intensă" ;;
 	77) ICON=snow; DESC="Zăpadă fină" ;;
 	80) ICON=rain; DESC="Averse slabe" ;;
 	81) ICON=rain; DESC="Averse" ;;
-	82) ICON=rain; DESC="Averse intense" ;;
+	82) ICON=heavy-rain; DESC="Averse intense" ;;
 	85 | 86) ICON=snow; DESC="Averse de ninsoare" ;;
 	95) ICON=thunder; DESC="Furtună" ;;
-	96 | 99) ICON=thunder; DESC="Furtună cu grindină" ;;
+	96 | 99) ICON=hail; DESC="Furtună cu grindină" ;;
 	*) ICON=cloudy; DESC="Cod $code" ;;
+	esac
+	ds_wind=0
+	case $code in
+	0 | 1 | 2 | 3 | 45 | 48)
+		case $3 in
+		"" | null | -) ;;
+		*) [ "$(awk -v g="$3" -v p="${WIND_GUST:-50}" 'BEGIN { print (g + 0 >= p + 0) ? 1 : 0 }')" = 1 ] &&
+			ds_wind=1 ICON=wind DESC="Vânt puternic" ;;
+		esac
+		;;
 	esac
 	if [ "$UI_LANG" = en ]; then
 		case $code in
@@ -1058,6 +1154,7 @@ describe() {
 		96 | 99) DESC="Thunderstorm, hail" ;;
 		*) DESC="Code $code" ;;
 		esac
+		[ "$ds_wind" = 1 ] && DESC="Strong wind"
 	fi
 	case $code in
 	71 | 73 | 75 | 77 | 85 | 86) WET_NOW="Snowing now" ;;
@@ -1361,9 +1458,10 @@ temp_size() {
 	case $t_n in -*) t_neg=1 t_n=${t_n#-} ;; esac
 	t_p=$1
 	while :; do
-		t_u=$((t_p * 43 / 100))
+		t_u=$((t_p * ${T_UR:-43} / 100))
 		t_wn=$(tw_c "$F_BOLD" "$t_p" "$t_n")
-		t_wu=$(tw_c "$F_BOLD" "$t_u" "$UNIT_T")
+		if [ "${T_UTOP:-0}" = 1 ]; then t_wu=$(tw_c "$F_BOLD" "$t_u" "°$UNIT_T")
+		else t_wu=$(tw_c "$F_BOLD" "$t_u" "$UNIT_T"); fi
 		t_gap=$((t_p / 25))
 		# Minus: 30% of the digit height long, 7.5% thick, 12% from the digits (mock-ups).
 		t_mw=0
@@ -1393,8 +1491,13 @@ draw_temp_at() {
 	fi
 	fb_ltext "$F_BOLD" "$t_p" $(($2 - t_p * 81 / 100)) "$t_x" "$t_n" -O
 	t_x=$((t_x + t_wn + t_gap))
-	fb_ltext "$F_BOLD" "$t_u" $(($2 - t_dh - t_u * 17 / 100)) "$t_x" "°" -O
-	fb_ltext "$F_BOLD" "$t_u" $(($2 - t_u * 81 / 100)) "$t_x" "$UNIT_T" -O
+	if [ "${T_UTOP:-0}" = 1 ]; then
+		# "°C" in one piece, its top level with the top of the digits (portrait, v2.069).
+		fb_ltext "$F_BOLD" "$t_u" $(($2 - t_dh - t_u * 17 / 100)) "$t_x" "°$UNIT_T" -O
+	else
+		fb_ltext "$F_BOLD" "$t_u" $(($2 - t_dh - t_u * 17 / 100)) "$t_x" "°" -O
+		fb_ltext "$F_BOLD" "$t_u" $(($2 - t_u * 81 / 100)) "$t_x" "$UNIT_T" -O
+	fi
 	TEMP_END=$((t_x + t_wu))
 }
 
@@ -1451,7 +1554,7 @@ draw_now_pair() {
 
 # Weekday and date, right-aligned under the clock.
 draw_date() {
-	fb_rtext "$F_REG" 26 "$DATE_Y" "$DATE_R" "$(ro_date)"
+	fb_rtext "$F_REG" "${DATE_PX:-26}" "$DATE_Y" "$DATE_R" "$(ro_date)"
 }
 
 draw_clock() {
@@ -1464,69 +1567,6 @@ draw_clock() {
 	else
 		fb_rtext "$F_BOLD" "$CLK_PX" "$CLOCK_TOP" "$CLK_R" "$(date '+%H:%M')" -O
 	fi
-}
-
-# Weather warnings (MeteoAlarm): up to two, each a black label ("COD PORTOCALIU"), the type
-# and the period. Portrait: right-aligned at WARN_R; landscape: left-aligned at WARN_L.
-# With none, nothing is drawn (WARN_SHOWN=0) and the layouts put the icon and the temperature
-# in the free space above the texts.
-draw_warnings() {
-	WARN_BOT=$WARN_Y HDR_END=718 WARN_SHOWN=0
-	rm -f "$STATE/warnbox"
-	[ "${WARNINGS:-1}" = 1 ] && [ -f "$WARN_ENV" ] || return 0
-	WARN_N=0
-	. "$WARN_ENV"
-	nowe=$(date +%s)
-	wk=1 wy=$WARN_Y wshown=0 WARN_BOT=$WARN_Y
-	while [ "$wk" -le "${WARN_N:-0}" ] && [ "$wshown" -lt 2 ]; do
-		eval "wlv=\$WARN${wk}_LEVEL wty=\$WARN${wk}_TYPE wfr=\$WARN${wk}_FROM wun=\$WARN${wk}_UNTIL wend=\${WARN${wk}_END:-\$WARN${wk}_UNTIL}"
-		wk=$((wk + 1))
-		[ "${wend:-0}" -gt "$nowe" ] || continue
-		set -- $T_WARN
-		case $wlv in
-		1) wname=$1 ;;
-		2) wname=$2 ;;
-		*) wname=$3 ;;
-		esac
-		if [ "$UI_LANG" = en ]; then wlab="$wname $T_WARNCODE"; else wlab="$T_WARNCODE $wname"; fi
-		wtxt=$(warn_type_up "$wty")
-		wper="$(warn_day "$wfr") – $(warn_day "$wun")"
-		wlp=$(fit_px "$F_BOLD" 39 "$WARN_LW" "$wlab")
-		wbw=$(($(tw_c "$F_BOLD" "$wlp" "$wlab") + 14))
-		wtp=$(fit_px "$F_REG" 31 330 "$wtxt")
-		# Yellow: light gray band; orange and red: medium gray (black bold text on both), and
-		# red also gets a black triangle with "!" (ui/atentie.png) in the free space beside it.
-		wfill=""
-		[ "$wlv" -ge 2 ] && wfill=GRAYA
-		# Rounded gray band with the code, then the type and the period under it (with room
-		# for the accents of capitals such as "Â").
-		if [ "$ORIENT" = landscape ]; then
-			fb_pill "$wy" "$WARN_L" "$wbw" 42 $wfill
-			[ "$wlv" -ge 3 ] && fb_image "$DIR/ui/atentie.png" $((WARN_L + wbw + 10)) "$wy" 46 42
-			fb_ltext "$F_BOLD" "$wlp" $((wy + (42 - wlp) / 2)) $((WARN_L + 7)) "$wlab" -O
-			fb_ltext "$F_REG" "$wtp" $((wy + 50)) $((WARN_L + 5)) "$wtxt" -O
-			fb_ltext "$F_REG" 30 $((wy + 79)) $((WARN_L + 5)) "$wper" -O -C GRAY5
-		else
-			wsx=$((WARN_R - wbw))
-			if [ "$wlv" -ge 3 ]; then
-				wsx=$((wsx - 56))
-				fb_image "$DIR/ui/atentie.png" "$wsx" "$wy" 46 42
-			fi
-			[ "$wshown" = 0 ] && HDR_END=$((wsx - 6))
-			fb_pill "$wy" $((WARN_R - wbw)) "$wbw" 42 $wfill
-			fb_ltext "$F_BOLD" "$wlp" $((wy + (42 - wlp) / 2)) $((WARN_R - wbw + 7)) "$wlab" -O
-			fb_rtext "$F_REG" "$wtp" $((wy + 50)) $((WARN_R - 2)) "$wtxt" -O
-			fb_rtext "$F_REG" 30 $((wy + 79)) $((WARN_R - 6)) "$wper" -O -C GRAY5
-		fi
-		# Where a tap opens this box's details (warn number, left, top, width, height): 360
-		# wide from the box's outer edge, clear of the light swipe strip.
-		if [ "$ORIENT" = landscape ]; then wbx=$((WARN_L + 6)); else wbx=$((WARN_R - 360)); fi
-		echo "$((wk - 1)) $wbx $((wy - 4)) 360 114" >>"$STATE/warnbox"
-		wy=$((wy + 116))
-		WARN_BOT=$((wy - 6))
-		wshown=$((wshown + 1))
-	done
-	WARN_SHOWN=$wshown
 }
 
 # Amount for the boxes: "2,4 mm" (Romanian decimal comma), "0 mm" when none, "–" when the
@@ -1546,7 +1586,7 @@ day_data() {
 	D_HI=$(tconv "$(nth "$1" "$W_D_MAX")")
 	D_LO=$(tconv "$(nth "$1" "$W_D_MIN")")
 	D_POP=$(nth "$1" "$W_D_POP")
-	describe "$(nth "$1" "$W_D_CODES")" 1
+	describe "$(nth "$1" "$W_D_CODES")" 1 "$(nth "$1" "$W_D_GUST")"
 }
 
 # Portrait card for tomorrow / the day after: title, icon, big high, gray "/ low", description.
@@ -1613,51 +1653,12 @@ rain_groups() {
 				h0 = substr(H[g * 3 + 1], 1, 2) + 0
 				hl = substr(H[(g * 3 + 3 <= n) ? g * 3 + 3 : n], 1, 2) + 1
 				mt = (na >= n) ? sprintf("%.1f", mm) : "-"
-				print hh(h0), hh(hl), mp, mt, hh(substr(H[wf], 1, 2) + 0), hh(substr(H[wl], 1, 2) + 1), (sn * 2 > nw) ? 1 : 0
+				wl_ = ""
+				for (k = g * 3 + 1; k <= g * 3 + 3 && k <= n; k++) if (W[k] == 1) wl_ = wl_ (wl_ == "" ? "" : ",") substr(H[k], 1, 2)
+				print hh(h0), hh(hl), mp, mt, hh(substr(H[wf], 1, 2) + 0), hh(substr(H[wl], 1, 2) + 1), (sn * 2 > nw) ? 1 : 0, wl_
 				out++
 			}
 		}'
-}
-
-# The capsule row of the simple view: first a box for each 3-hour group with precipitation
-# (rain_groups, when some is due), then the next days in the boxes left: weekday and date, icon,
-# high / low, description and the chance of rain.
-# draw_capsules LEFT PITCH WIDTH TOP TITLE_PX ICON_TOP ICON TEMP_TOP TEMP_PX DESC_TOP DESC_PX POP_TOP POP_PX
-draw_capsules() {
-	ck=0
-	if [ -n "$rain_text" ]; then
-		rain_groups >"$STATE/raingroups"
-		while read -r rg_f rg_t rg_p rg_m rg_wf rg_wt rg_s; do
-			[ "$ck" -lt 3 ] || break
-			ccx=$(($1 + ck * $2 + $3 / 2))
-			fb_head "$4" "$5" "$ccx" $(($3 - 28)) "$rg_f–$rg_t"
-			if [ "$rg_s" = 1 ]; then ICON=snow rg_w=$T_LEGSNOW; else ICON=rain rg_w=$T_LEGRAIN; fi
-			draw_icon $((ccx - $7 / 2)) "$6" "$7"
-			ctp=$(fit_px "$F_BOLD" "$9" $(($3 - 14)) "$rg_p%")
-			fb_ctext "$F_BOLD" "$ctp" $(($8 + ($9 - ctp) * 6 / 10)) "$ccx" "$rg_p%" -O
-			rg_mt=$(mm_text "$rg_m")
-			cdp=$(fit_px "$F_REG" "${11}" $(($3 - 12)) "$rg_mt")
-			fb_ctext "$F_REG" "$cdp" "${10}" "$ccx" "$rg_mt" -O
-			rg_l="$rg_w $rg_wf–$rg_wt"
-			cpp=$(fit_px "$F_REG" "${13}" $(($3 - 12)) "$rg_l")
-			fb_ctext "$F_REG" "$cpp" "${12}" "$ccx" "$rg_l" -O -C GRAY5
-			ck=$((ck + 1))
-		done <"$STATE/raingroups"
-	fi
-	cd_n=1
-	while [ "$ck" -lt 3 ]; do
-		day_data "$cd_n"
-		[ -n "$D_WD" ] || break
-		ccx=$(($1 + ck * $2 + $3 / 2))
-		fb_head "$4" "$5" "$ccx" $(($3 - 28)) "$(wd_upper "$D_WD") $D_DATE"
-		draw_icon $((ccx - $7 / 2)) "$6" "$7"
-		ctp=$(fit_px "$F_BOLD" "$9" $(($3 - 14)) "$D_HI° / $D_LO°")
-		fb_ctext "$F_BOLD" "$ctp" $(($8 + ($9 - ctp) * 6 / 10)) "$ccx" "$D_HI° / $D_LO°" -O
-		cdp=$(fit_px "$F_REG" "${11}" $(($3 - 12)) "$DESC")
-		fb_ctext "$F_REG" "$cdp" "${10}" "$ccx" "$DESC" -O
-		fb_ctext "$F_REG" "${13}" "${12}" "$ccx" "$T_POP $D_POP%" -O -C GRAY5
-		ck=$((ck + 1)) cd_n=$((cd_n + 1))
-	done
 }
 
 # Scale of N boxes, the first FILLED black: draw_scale LEFT TOP N FILLED BOX_W
@@ -1730,110 +1731,6 @@ moon_times() {
 	log "moon: rise=${M_RISE:-none} set=${M_SET:-none}"
 }
 
-# Which set of three boxes the landscape simple view shows: 1 (sun, UV or humidity, pollen) or
-# 2 (moon, pressure, air quality). They take turns every quarter of an hour, so each full
-# refresh (FULL_REFRESH_MINUTES=15) shows the other set; redraws within a quarter keep it.
-# ALT_BOXES=0: always set 1.
-box_set() {
-	[ "${ALT_BOXES:-1}" = 1 ] || { echo 1; return 0; }
-	set -- $(date '+%H %M')
-	echo $((((${1#0} * 60 + ${2#0}) / 15) % 2 + 1))
-}
-
-# A big number with its level under it and a scale of N boxes: draw_level_box CENTER_X VALUE
-# LEVEL N TEXTS ("a|b|c": the level names). LEVEL 0 or no VALUE: "–" and an empty scale.
-draw_level_box() {
-	lb_w=21
-	[ "$4" -gt 5 ] && lb_w=16
-	lb_l=$(($1 - ($4 * lb_w + ($4 - 1) * 4) / 2))
-	if [ -n "$2" ] && [ "$3" -gt 0 ]; then
-		lb_p=$(fit_px "$F_BOLD" 74 122 "$2")
-		fb_ctext "$F_BOLD" "$lb_p" $((511 + (74 - lb_p) * 7 / 10)) "$1" "$2"
-		lb_t=$(echo "$5" | cut -d'|' -f"$3")
-		fb_ctext "$F_REG" "$(fit_px "$F_REG" 22 140 "$lb_t")" 586 "$1" "$lb_t"
-		draw_scale "$lb_l" 620 "$4" "$3" "$lb_w"
-	else
-		fb_ctext "$F_BOLD" 74 511 "$1" "–"
-		draw_scale "$lb_l" 620 "$4" 0 "$lb_w"
-	fi
-}
-
-# Landscape capsule (frame and header in the chrome), at x 590 / 750 / 910. Set 1: the sun
-# (sunrise, sunset), the UV index (from the air quality service, else the forecast's; in the
-# daytime with sun only, else the relative humidity) and pollen. Set 2: the moon (moonrise, moonset), the pressure
-# (hPa and its trend) and the European air quality index.
-draw_sun_box() {
-	POLLEN_LVL=0 POLLEN_PLANT="" AIR_UV="" AIR_AQI=""
-	[ -f "$POLLEN_ENV" ] && . "$POLLEN_ENV"
-	if [ "$(box_set)" = 2 ]; then
-		sb_1=$T_MOON sb_2=$T_PRESS sb_3=$T_AQI
-	else
-		# The UV index only in the daytime under a clear, mostly clear or partly cloudy sky
-		# (codes 0-2); otherwise, and without UV data, the humidity.
-		sb_uv=${AIR_UV:-$W_UV}
-		[ "$W_IS_DAY" = 1 ] && [ "${W_CODE:-3}" -le 2 ] 2>/dev/null || sb_uv=""
-		sb_1=$T_SUN sb_2=$T_UV sb_3=$T_POLLEN
-		[ -z "$sb_uv" ] && [ -n "$W_HUM" ] && sb_2=$T_HUM
-	fi
-	# One size for the three titles: the one that fits the longest.
-	sb_p=31
-	for sb_t in "$sb_1" "$sb_2" "$sb_3"; do sb_p=$(fit_px "$F_BOLD" "$sb_p" 129 "$sb_t"); done
-	fb_head 458 46 590 130 "$sb_1" "$sb_p"
-	fb_head 458 46 750 130 "$sb_2" "$sb_p"
-	fb_head 458 46 910 130 "$sb_3" "$sb_p"
-	if [ "$sb_1" = "$T_MOON" ]; then
-		moon_times
-		sb_r=$M_RISE sb_s=$M_SET
-	else
-		sb_r=$W_SUNRISE sb_s=$W_SUNSET
-	fi
-	fb_ctext "$F_REG" 20 512 590 "$T_SUNRISE"
-	fb_ctext "$F_BOLD" 29 536 590 "$(clock_fmt "$sb_r")"
-	fb_ctext "$F_REG" 20 579 590 "$T_SUNSET"
-	fb_ctext "$F_BOLD" 29 603 590 "$(clock_fmt "$sb_s")"
-	if [ "$sb_1" = "$T_MOON" ]; then
-		# Pressure: the number, "hPa" and what comes in the next 4 hours (fair / steady / bad).
-		if [ -n "$W_PRESS" ]; then
-			pr_p=$(fit_px "$F_BOLD" 74 122 "$W_PRESS")
-			fb_ctext "$F_BOLD" "$pr_p" $((511 + (74 - pr_p) * 7 / 10)) 750 "$W_PRESS"
-			fb_ctext "$F_REG" 22 580 750 "hPa"
-			[ -n "$W_PRESS_TR" ] && fb_ctext "$F_BOLD" 22 607 750 "$(echo "$T_PRESSTR" | cut -d'|' -f"$W_PRESS_TR")"
-		else
-			fb_ctext "$F_BOLD" 74 511 750 "–"
-		fi
-		# European AQI: 0-20 good, 20-40 fair, 40-60 moderate, 60-80 poor, 80-100 very poor.
-		aq_l=0
-		if [ -n "$AIR_AQI" ]; then
-			aq_l=$((AIR_AQI / 20 + 1))
-			[ "$aq_l" -gt 6 ] && aq_l=6
-		fi
-		draw_level_box 910 "$AIR_AQI" "$aq_l" 6 "$T_AQILV"
-		return 0
-	fi
-	if [ -n "$sb_uv" ]; then
-		if [ "$sb_uv" -le 2 ]; then uvl=1; elif [ "$sb_uv" -le 5 ]; then uvl=2
-		elif [ "$sb_uv" -le 7 ]; then uvl=3; elif [ "$sb_uv" -le 10 ]; then uvl=4; else uvl=5; fi
-		draw_level_box 750 "$sb_uv" "$uvl" 5 "$T_UVLV"
-	elif [ -n "$W_HUM" ]; then
-		# Humidity: under 25% very dry, under 40 dry, up to 60 comfortable, up to 80 humid.
-		if [ "$W_HUM" -lt 25 ]; then hul=1; elif [ "$W_HUM" -lt 40 ]; then hul=2
-		elif [ "$W_HUM" -le 60 ]; then hul=3; elif [ "$W_HUM" -le 80 ]; then hul=4; else hul=5; fi
-		draw_level_box 750 "$W_HUM%" "$hul" 5 "$T_HUMLV"
-	else
-		draw_level_box 750 "" 0 5 ""
-	fi
-	if [ "${POLLEN_LVL:-0}" -gt 0 ]; then
-		fb_ctext "$F_BOLD" 29 520 910 "$(echo "$T_POLLV" | cut -d'|' -f"$POLLEN_LVL")"
-		pp=$T_NOPOLLEN
-		[ -n "$POLLEN_PLANT" ] && pp=$(plant_name "$POLLEN_PLANT")
-		fb_ctext "$F_REG" 22 561 910 "$pp"
-	else
-		fb_ctext "$F_BOLD" 29 520 910 "–"
-		fb_ctext "$F_REG" 22 561 910 "$T_NODATA2"
-	fi
-	draw_scale 850 620 4 "${POLLEN_LVL:-0}" 27
-}
-
 plant_name() {
 	if [ "$UI_LANG" = en ]; then
 		case $1 in grass) echo grasses ;; *) echo "$1" ;; esac
@@ -1845,9 +1742,6 @@ plant_name() {
 	esac
 }
 
-# Portrait screen: header, current weather and warnings, then (5-day view) two day cards and a
-# box with three more days, or (simple view) the precipitation box when some is due, else
-# capsules for the next three days.
 # Gray dots in the left margin, growing toward the top, over the height of the light swipe
 # zone (ui/glisare-p.png, glisare-l.png: 40 px wide).
 draw_swipe_dots() {
@@ -1856,70 +1750,430 @@ draw_swipe_dots() {
 	fb_image "$DIR/ui/glisare-$sd.png" 0 "$SW_TOP" 40 $((SW_BOT - SW_TOP))
 }
 
+# Portrait screen (v2.069, mock-up approved on 2 Dec 2026): header with the buttons, city and
+# update time, the temperature (256 px) beside the icon (270 px), the description, one warning
+# band, "today at a glance" (precipitation, good hours outside, tonight), then tomorrow wide and
+# four more days, the footer. The same in both views (the ☰ menu's "View" changes only the
+# landscape screen). Sizes in the comments are those of the mock-up; FBInk px are 1.117 times
+# larger (the line height), so a text centred on Y has its top at Y - FBInk px / 2.
 draw_portrait() {
-	if [ -z "$ST_FETCHED" ]; then chrome=p-antet
-	elif [ "$LAYOUT" = weather ]; then chrome=p-5zile
-	else chrome=p-simplu; fi
-	draw_chrome "$chrome"
+	draw_chrome p-nou
 	draw_swipe_dots
 	draw_clock
 	draw_date
+	fb_rect 104 40 678 3 BLACK
 	if [ -z "$ST_FETCHED" ]; then
-		fb_rect 102 40 678 2 BLACK
 		fb_text "$F_BOLD" 40 300 0 0 "$T_LOADING"
 		return 0
 	fi
-	cpx=$(fit_px "$F_BOLD" $TXT_CITY 340 "$CITY_LABEL")
-	fb_ltext "$F_BOLD" "$cpx" 116 40 "$CITY_LABEL"
-	fy=494
-	[ "$chrome" = p-simplu ] && [ -z "$rain_text" ] && fy=511
-	draw_warnings
-	# Line under the clock, up to the first warning box (which touches it).
-	fb_rect 102 40 $((HDR_END - 40)) 2 BLACK
-	if [ "$WARN_SHOWN" = 0 ]; then
-		# No codes: temperature in the left half, icon in the right half of the free area.
-		draw_now_side 40 104 718 $((fy + 4))
+	# The icon first: its file is a white square, and the update time goes over its corner.
+	ICON=$NOW_ICON
+	draw_icon 433 133 270
+	cpx=$(fit_px "$F_BOLD" 36 385 "$CITY_LABEL")
+	fb_ltext "$F_BOLD" "$cpx" 122 40 "$CITY_LABEL"
+	# Temperature: 256 px digits (FBInk 286), centred on y 262, "°C" (64 px) at their top;
+	# shrinks in steps when it would reach the icon ("-12°C").
+	T_UR=25 T_UTOP=1
+	temp_size 286 392
+	t_dh=$((t_p * 64 / 100))
+	# Centred between the left margin and the icon (v2.069): "4°C" no longer leaves a gap.
+	draw_temp_at $((36 + (392 - T_W) / 2)) $((262 + t_dh / 2))
+	T_UR=43 T_UTOP=0
+	# Description and max / min on the left, feels like and wind on the right.
+	pr_w=0
+	[ -n "$feels_m" ] && pr_w=$(tw_c "$F_REG" 29 "$feels_m")
+	dpx=$(fit_px "$F_BOLD" 40 $((678 - pr_w - 24)) "$NOW_DESC")
+	fb_ltext "$F_BOLD" "$dpx" $((418 + (40 - dpx) * 6 / 10)) 40 "$NOW_DESC"
+	[ -n "$hilo" ] && fb_ltext "$F_REG" 27 462 40 "$hilo" -C GRAY4
+	[ -n "$feels_m" ] && fb_rtext "$F_REG" 29 420 718 "$feels_m"
+	[ -n "$wind_m" ] && fb_rtext "$F_REG" 27 462 718 "$wind_m" -C GRAY4
+	draw_warn_band
+	if [ "$WARN_SHOWN" = 0 ]; then az_y=535; else az_y=566; fi
+	draw_glance "$az_y"
+	draw_days_p 770
+}
+
+# One warning band under the description (v2.069): the first code still on, with "+N" when
+# there are more (a tap shows them all). Light gray for yellow, medium gray for orange and red
+# (ui/p-avert-1.png, p-avert-2.png: 678 x 56, rounded, 3 px outline), the triangle, the code and
+# its type in bold, the period right. Sets WARN_SHOWN and the tap box ($STATE/warnbox).
+draw_warn_band() {
+	WARN_SHOWN=0
+	rm -f "$STATE/warnbox"
+	[ "${WARNINGS:-1}" = 1 ] && [ -f "$WARN_ENV" ] || return 0
+	WARN_N=0
+	. "$WARN_ENV"
+	nowe=$(date +%s)
+	wk=1 wn=0 wfirst=""
+	while [ "$wk" -le "${WARN_N:-0}" ]; do
+		eval "wend=\${WARN${wk}_END:-\$WARN${wk}_UNTIL}"
+		[ "${wend:-0}" -gt "$nowe" ] && { wn=$((wn + 1)); [ -z "$wfirst" ] && wfirst=$wk; }
+		wk=$((wk + 1))
+	done
+	[ "$wn" -gt 0 ] || return 0
+	eval "wlv=\$WARN${wfirst}_LEVEL wty=\$WARN${wfirst}_TYPE wfr=\$WARN${wfirst}_FROM wun=\$WARN${wfirst}_UNTIL"
+	set -- $T_WARN
+	case $wlv in 1) wname=$1 ;; 2) wname=$2 ;; *) wname=$3 ;; esac
+	if [ "$UI_LANG" = en ]; then wlab="$wname $T_WARNCODE"; else wlab="$T_WARNCODE $wname"; fi
+	wlab="$wlab · $(warn_type_up "$wty")"
+	[ "$wn" -gt 1 ] && wlab="$wlab +$((wn - 1))"
+	wper="$(warn_day "$wfr") – $(warn_day "$wun")"
+	wb=1
+	[ "$wlv" -ge 2 ] && wb=2
+	fb_image "$DIR/ui/p-avert-$wb.png" 40 492 678 56
+	fb_image "$DIR/ui/p-triunghi-$wb.png" 56 500 40 40
+	wpw=$(tw_c "$F_REG" 25 "$wper")
+	wpc=GRAY4
+	[ "$wb" = 2 ] && wpc=BLACK
+	fb_rtext "$F_REG" 25 $((520 - 12)) 704 "$wper" -O -C "$wpc"
+	wlp=$(fit_px "$F_BOLD" 29 $((704 - wpw - 16 - 108)) "$wlab")
+	fb_ltext "$F_BOLD" "$wlp" $((520 - wlp / 2)) 108 "$wlab" -O
+	echo "$wfirst 40 488 678 64" >"$STATE/warnbox"
+	WARN_SHOWN=1
+}
+
+# A row of "today at a glance": glance_row TOP ICON LABEL VALUE (50 px high, 40 px icon, label
+# 22 px gray, value 28 px bold right, a light line under it).
+glance_row() {
+	ICON=$2
+	draw_icon 54 $(($1 + 5)) 40
+	fb_ltext "$F_REG" 25 $(($1 + 25 - 12)) 120 "$3" -C GRAY4
+	gr_x=$((120 + $(tw_c "$F_REG" 25 "$3") + 20))
+	gr_p=$(fit_px "$F_BOLD" 31 $((710 - gr_x)) "$4")
+	fb_rtext "$F_BOLD" "$gr_p" $(($1 + 25 - gr_p / 2)) 710 "$4"
+	fb_rect $(($1 + 50)) 40 678 1 GRAYD
+}
+
+# "Today at a glance" from TOP: the precipitation due in the window, good hours outside
+# (approximate, W_GOOD) and tonight (W_NIGHT: frost, strong gusts, a tropical night or the low).
+draw_glance() {
+	fb_ltext "$F_BOLD" 22 "$1" 40 "$T_AZI" -C GRAY4
+	fb_rect $(($1 + 26)) 40 678 2 BLACK
+	gy=$(($1 + 32))
+	# Precipitation: "23:00–03:00 · max 80%", "acum–03:00 · …", "de la 23:00 · …" or none.
+	if [ "$PREC_SNOW" = 1 ]; then g_i=snow g_l=$T_SNOW; else g_i=rain g_l=$T_RAIN; fi
+	if [ -z "$rain_text" ]; then
+		g_v=$(printf "$T_NORAIN" "${RAIN_LOOKAHEAD_HOURS:-12}")
 	else
-		draw_temp 40 477 252 405
-		# Icon centred on the digits (vertically) and in the space right of the temperature.
-		# The icon file's white square stays under the warning texts (IC_TOP).
-		IC_LEFT=$((TEMP_END + 2)) IC_RIGHT=748 IC_PCT=100 IC_TOP=$((WARN_BOT + 4)) IC_FIT=1 IC_BOT=$((fy - 6))
-		draw_icon_c $(((TEMP_END + 718) / 2)) $((477 - t_p * 32 / 100)) 260 $((477 - t_p * 32 / 100 - WARN_BOT - 10)) $((718 - TEMP_END - 16))
-		IC_TOP=0 IC_FIT=0
+		g_s=$W_RAIN_AT
+		if [ -n "$WET_NOW" ] || [ "$W_RAIN_AT" = "${W_HOURS%% *}" ]; then g_s=$T_NOW; fi
+		if [ -n "$W_RAIN_END" ]; then g_v="$g_s–$W_RAIN_END"
+		elif [ "$g_s" = "$T_NOW" ]; then g_v=$T_NOW
+		else g_v="$T_RAINFROM $g_s"; g_v=${g_v#"$T_RAIN "}; fi
+		[ -n "$W_RAIN_MAXP" ] && [ "$W_RAIN_MAXP" -gt 0 ] 2>/dev/null && g_v="$g_v · max $W_RAIN_MAXP%"
 	fi
-	# The description and the wind go right, under the temperature (with or without codes).
-	dpx=$(fit_px "$F_BOLD" 39 330 "$NOW_DESC")
-	fb_rtext "$F_BOLD" "$dpx" "$fy" 712 "$NOW_DESC"
-	[ -n "$wind" ] && fb_rtext "$F_REG" $TXT_INFO $((fy + 40)) 712 "$wind"
-	[ -n "$feels" ] && fb_ltext "$F_REG" $TXT_INFO $((fy + 7)) 40 "$feels"
-	[ -n "$hilo" ] && fb_ltext "$F_REG" $TXT_INFO $((fy + 40)) 40 "$hilo"
-	case $chrome in
-	p-5zile)
-		draw_day_card 40 1 "$T_DAY1"
-		draw_day_card 387 2 "$T_DAY2"
-		draw_day_cols 3 32 231 788 838 56 892 38 44
-		;;
-	*)
-		if [ -n "$rain_text" ]; then
-			# The rain window and the total over 12 hours, over the boxes (2.068).
-			ptot=""
-			[ -n "$W_AMTS" ] && ptot="$T_TOTAL $(mm_text "${W_RAIN_TOT:-0}")"
-			[ -n "$ptot" ] && fb_rtext "$F_REG" 28 576 712 "$ptot" -C GRAY5
-			rpx=$(fit_px "$F_BOLD" 30 $((660 - $(tw_c "$F_REG" 28 "$ptot"))) "$rain_text")
-			fb_ltext "$F_BOLD" "$rpx" $((575 + (30 - rpx) / 2)) 46 "$rain_text"
+	glance_row "$gy" "$g_i" "$g_l" "$g_v"
+	# Good hours outside, in daylight.
+	case $W_GOOD in
+	"") g_v="–" ;;
+	none) if [ "${W_GOOD_TMR:-0}" = 1 ]; then g_v=$T_NOGOODT; else g_v=$T_NOGOOD; fi ;;
+	*) g_v=$W_GOOD; [ "${W_GOOD_TMR:-0}" = 1 ] && g_v="$T_TMR $W_GOOD" ;;
+	esac
+	glance_row $((gy + 50)) clear-day "$T_GOOD" "$g_v"
+	# Tonight: frost first, then strong gusts (WIND_GUST, 50 km/h), a tropical night (20° or
+	# more), else the low and its hour.
+	g_i=clear-night g_v="–"
+	if [ -n "$W_NIGHT" ]; then
+		set -- $W_NIGHT
+		g_t=$(tconv "$1")
+		if awk -v t="$1" 'BEGIN { exit !(t + 0 <= 0) }'; then
+			g_i=snow g_v="$T_FROST $g_t° $T_AT $2"
+		elif [ "$3" != - ] && [ "$3" -ge "${WIND_GUST:-50}" ] 2>/dev/null; then
+			g_i=wind
+			if [ "$UNIT_T" = F ]; then g_v="$T_GUSTS $(round "$(awk -v w="$3" 'BEGIN { print w * 0.621371 }')") mph"
+			else g_v="$T_GUSTS $3 km/h"; fi
+		elif awk -v t="$1" 'BEGIN { exit !(t + 0 >= 20) }'; then
+			g_v="$T_WARMN $g_t°"
+		else
+			g_i=partly-night g_v="$T_NLOW $g_t° $T_AT $2"
 		fi
-		draw_capsules 40 231 215 616 44 668 98 776 41 838 26 873 23
+	fi
+	glance_row $((gy + 100)) "$g_i" "$T_NIGHT" "$g_v"
+}
+
+# The next days from TOP: tomorrow two units wide (icon 84, high 64 px, "min" 26 px), then four
+# days one unit each (icon 56, high 40 px, low 26 px), with light lines between them.
+draw_days_p() {
+	fb_rect "$1" 40 678 2 BLACK
+	fb_rect $(($1 + 160)) 40 678 2 BLACK
+	dk=1
+	while [ "$dk" -le 5 ]; do
+		day_data "$dk"
+		[ -n "$D_WD" ] || break
+		if [ "$dk" = 1 ]; then
+			dcx=153
+			fb_ctext "$F_BOLD" 29 $(($1 + 24 - 14)) "$dcx" "$T_DAY1"
+			draw_icon $((dcx - 62 - 42)) $(($1 + 84 - 42)) 84
+			dhp=$(fit_px "$F_BOLD" 71 124 "$D_HI°")
+			fb_ctext "$F_BOLD" "$dhp" $(($1 + 82 - dhp / 2)) $((dcx + 44)) "$D_HI°"
+			fb_ctext "$F_REG" 29 $(($1 + 140 - 14)) "$dcx" "$(echo "$T_LO" | tr 'A-Z' 'a-z') $D_LO°" -C GRAY4
+		else
+			dx0=$((40 + (dk * 678) / 6)) dcx=$((40 + (dk * 678) / 6 + 56))
+			fb_rect $(($1 + 8)) "$dx0" 2 142 GRAYD
+			if [ "$dk" = 2 ]; then dnm=$T_DAY2S; else dnm=$(wd_upper "$D_WD"); fi
+			dnp=$(fit_px "$F_BOLD" 25 104 "$dnm")
+			fb_ctext "$F_BOLD" "$dnp" $(($1 + 22 - dnp / 2)) "$dcx" "$dnm"
+			draw_icon $((dcx - 28)) $(($1 + 68 - 28)) 56
+			dhp=$(fit_px "$F_BOLD" 45 106 "$D_HI°")
+			fb_ctext "$F_BOLD" "$dhp" $(($1 + 110 - dhp / 2)) "$dcx" "$D_HI°"
+			fb_ctext "$F_REG" 29 $(($1 + 144 - 14)) "$dcx" "$D_LO°" -C GRAY4
+		fi
+		dk=$((dk + 1))
+	done
+}
+
+# Warning band of the landscape screen (v2.069), 424 x 74 at the top of the left panel: the
+# first code still on, with "+N" when there are more (a tap shows them all). Light gray for
+# yellow, medium gray for orange and red (ui/l-avert-1.png, l-avert-2.png), the triangle, "COD
+# GALBEN · VÂNT" in bold and the period under it. Sets WARN_SHOWN and the tap box.
+draw_warn_band_l() {
+	WARN_SHOWN=0
+	rm -f "$STATE/warnbox"
+	[ "${WARNINGS:-1}" = 1 ] && [ -f "$WARN_ENV" ] || return 0
+	WARN_N=0
+	. "$WARN_ENV"
+	nowe=$(date +%s)
+	wk=1 wn=0 wfirst=""
+	while [ "$wk" -le "${WARN_N:-0}" ]; do
+		eval "wend=\${WARN${wk}_END:-\$WARN${wk}_UNTIL}"
+		[ "${wend:-0}" -gt "$nowe" ] && { wn=$((wn + 1)); [ -z "$wfirst" ] && wfirst=$wk; }
+		wk=$((wk + 1))
+	done
+	[ "$wn" -gt 0 ] || return 0
+	eval "wlv=\$WARN${wfirst}_LEVEL wty=\$WARN${wfirst}_TYPE wfr=\$WARN${wfirst}_FROM wun=\$WARN${wfirst}_UNTIL"
+	set -- $T_WARN
+	case $wlv in 1) wname=$1 ;; 2) wname=$2 ;; *) wname=$3 ;; esac
+	if [ "$UI_LANG" = en ]; then wlab="$wname $T_WARNCODE"; else wlab="$T_WARNCODE $wname"; fi
+	wlab="$wlab · $(warn_type_up "$wty")"
+	[ "$wn" -gt 1 ] && wlab="$wlab +$((wn - 1))"
+	wper="$(warn_day "$wfr") – $(warn_day "$wun")"
+	wb=1
+	[ "$wlv" -ge 2 ] && wb=2
+	fb_image "$DIR/ui/l-avert-$wb.png" 56 56 424 74
+	fb_image "$DIR/ui/p-triunghi-$wb.png" 68 73 40 40
+	wlp=$(fit_px "$F_BOLD" 27 352 "$wlab")
+	fb_ltext "$F_BOLD" "$wlp" $((78 - wlp / 2)) 118 "$wlab" -O
+	wpp=$(fit_px "$F_REG" 25 352 "$wper")
+	wpc=GRAY4
+	[ "$wb" = 2 ] && wpc=BLACK
+	fb_ltext "$F_REG" "$wpp" $((107 - wpp / 2)) 118 "$wper" -O -C "$wpc"
+	echo "$wfirst 64 52 416 82" >"$STATE/warnbox"
+	WARN_SHOWN=1
+}
+
+# The left panel of the landscape screen (v2.069): the warning band, the icon (170 px; 200 px
+# when there is no band), the temperature (200 px digits, "°C" 50 px), then description, feels
+# like and wind, max / min, and the city (the two light lines are in the chrome).
+draw_panel_l() {
+	draw_warn_band_l
+	ICON=$NOW_ICON
+	if [ "$WARN_SHOWN" = 0 ]; then draw_icon 168 90 200; else draw_icon 183 133 170; fi
+	T_UR=25 T_UTOP=1
+	temp_size 223 420
+	draw_temp_at $((268 - T_W / 2)) 452
+	T_UR=43 T_UTOP=0
+	dpx=$(fit_px "$F_BOLD" 38 408 "$NOW_DESC")
+	fb_ltext "$F_BOLD" "$dpx" $((521 - dpx / 2)) 64 "$NOW_DESC"
+	fw_l="$feels_m"
+	[ -n "$wind_m" ] && fw_l="${fw_l:+$fw_l · }$wind_m"
+	[ -n "$fw_l" ] && fb_ltext "$F_REG" "$(fit_px "$F_REG" 27 408 "$fw_l")" 546 64 "$fw_l"
+	[ -n "$hilo" ] && fb_ltext "$F_REG" 27 583 64 "$hilo"
+	cpx=$(fit_px "$F_BOLD" 38 408 "$CITY_LABEL")
+	fb_ltext "$F_BOLD" "$cpx" $((691 - cpx / 2)) 64 "$CITY_LABEL"
+}
+
+# The two 3-hour boxes (225 x 176 at x 516 and 759): a box for each 3-hour group with
+# precipitation (rain_groups, the nearest first: time span, icon, chance, amount, the wet
+# hours), the boxes left take the next days (tomorrow, the day after: icon, high, low,
+# description).
+draw_caps_l() {
+	ck=0
+	if [ -n "$rain_text" ]; then
+		rain_groups >"$STATE/raingroups"
+		while read -r rg_f rg_t rg_p rg_m rg_wf rg_wt rg_s rg_h; do
+			[ "$ck" -lt 2 ] || break
+			cx0=$((516 + ck * 243)) ccx=$((516 + ck * 243 + 112))
+			cpx=$(fit_px "$F_BOLD" 27 200 "$rg_f–$rg_t")
+			fb_ctext "$F_BOLD" "$cpx" $((166 - cpx / 2)) "$ccx" "$rg_f–$rg_t" -O
+			if [ "$rg_s" = 1 ]; then ICON=snow; else ICON=rain; fi
+			draw_icon $((cx0 + 8)) 190 90
+			ctp=$(fit_px "$F_BOLD" 51 112 "$rg_p%")
+			fb_rtext "$F_BOLD" "$ctp" $((233 - ctp / 2)) $((cx0 + 209)) "$rg_p%" -O
+			fb_rtext "$F_REG" 25 261 $((cx0 + 209)) "$(mm_text "$rg_m")" -O -C GRAY4
+			rg_hl=$(echo "$rg_h" | sed 's/,/, /g')
+			fb_ctext "$F_REG" "$(fit_px "$F_REG" 25 205 "$rg_hl")" 292 "$ccx" "$rg_hl" -O
+			ck=$((ck + 1))
+		done <"$STATE/raingroups"
+	fi
+	cd_n=1
+	while [ "$ck" -lt 2 ]; do
+		day_data "$cd_n"
+		[ -n "$D_WD" ] || break
+		cx0=$((516 + ck * 243)) ccx=$((516 + ck * 243 + 112))
+		if [ "$cd_n" = 1 ]; then cdt=$T_DAY1; else cdt=$T_DAY2; fi
+		fb_ctext "$F_BOLD" 27 153 "$ccx" "$cdt" -O
+		draw_icon $((cx0 + 8)) 190 90
+		ctp=$(fit_px "$F_BOLD" 51 112 "$D_HI°")
+		fb_rtext "$F_BOLD" "$ctp" $((233 - ctp / 2)) $((cx0 + 209)) "$D_HI°" -O
+		fb_rtext "$F_REG" 25 261 $((cx0 + 209)) "$(echo "$T_LO" | tr 'A-Z' 'a-z') $D_LO°" -O -C GRAY4
+		fb_ctext "$F_REG" "$(fit_px "$F_REG" 25 205 "$DESC")" 292 "$ccx" "$DESC" -O
+		ck=$((ck + 1)) cd_n=$((cd_n + 1))
+	done
+}
+
+# The "good hours outside" row (468 x 54 at y 337): sun, label, the hours (W_GOOD).
+draw_good_l() {
+	ICON=clear-day
+	draw_icon 530 341 46
+	case $W_GOOD in
+	"") g_v="–" ;;
+	none) if [ "${W_GOOD_TMR:-0}" = 1 ]; then g_v=$T_NOGOODT; else g_v=$T_NOGOOD; fi ;;
+	*) g_v=$W_GOOD; [ "${W_GOOD_TMR:-0}" = 1 ] && g_v="$T_TMR $W_GOOD" ;;
+	esac
+	gl_x=$((586 + $(tw_c "$F_REG" 25 "$T_GOODS") + 16))
+	gl_p=$(fit_px "$F_BOLD" 31 $((968 - gl_x)) "$g_v")
+	if [ "$gl_p" -lt 27 ]; then
+		# A long value ("tomorrow 12:00–15:00"): the label gets smaller first.
+		gl_x=$((586 + $(tw_c "$F_REG" 20 "$T_GOODS") + 12))
+		gl_p=$(fit_px "$F_BOLD" 31 $((968 - gl_x)) "$g_v")
+		fb_ltext "$F_REG" 20 355 586 "$T_GOODS" -C GRAY4
+	else
+		fb_ltext "$F_REG" 25 352 586 "$T_GOODS" -C GRAY4
+	fi
+	fb_rtext "$F_BOLD" "$gl_p" $((364 - gl_p / 2)) 968 "$g_v"
+}
+
+# Which of the four contents the third bottom box shows: 0 sun, 1 moon, 2 air quality,
+# 3 pollen; they take turns every quarter of an hour (each full refresh shows the next one).
+# ALT_BOXES=0: always the sun.
+box_idx() {
+	[ "${ALT_BOXES:-1}" = 1 ] || { echo 0; return 0; }
+	set -- $(date '+%H %M')
+	echo $((((${1#0} * 60 + ${2#0}) / 15) % 4))
+}
+
+# A box of the bottom row: title in gray bold capitals under the top edge. box_title CENTER_X TEXT
+box_title() {
+	bt_p=$(fit_px "$F_BOLD" 25 128 "$2")
+	fb_ctext "$F_BOLD" "$bt_p" $((428 - bt_p / 2)) "$1" "$2" -O -C GRAY5
+}
+
+# Big number with the level word under it and a scale of N boxes (landscape bottom row):
+# draw_level_box_l CENTER_X VALUE LEVEL N TEXTS ("a|b|c": the level names). No VALUE or LEVEL 0:
+# "–" and an empty scale.
+draw_level_box_l() {
+	lb_w=21
+	[ "$4" -gt 5 ] && lb_w=16
+	lb_l=$(($1 - ($4 * lb_w + ($4 - 1) * 4) / 2))
+	if [ -n "$2" ] && [ "$3" -gt 0 ]; then
+		lb_p=$(fit_px "$F_BOLD" 62 124 "$2")
+		fb_ctext "$F_BOLD" "$lb_p" $((510 - lb_p / 2)) "$1" "$2"
+		lb_t=$(echo "$5" | cut -d'|' -f"$3")
+		fb_ctext "$F_REG" "$(fit_px "$F_REG" 25 138 "$lb_t")" 580 "$1" "$lb_t"
+		draw_scale "$lb_l" 626 "$4" "$3" "$lb_w"
+	else
+		fb_ctext "$F_BOLD" 62 480 "$1" "–"
+		draw_scale "$lb_l" 626 "$4" 0 "$lb_w"
+	fi
+}
+
+# The bottom row (v2.069): pressure, UV (humidity at night or under a clouded sky) and a third
+# box that takes turns between the sun, the moon, the air quality and the pollen. The box for an
+# earthquake is not here yet (no data source).
+draw_bottom_l() {
+	POLLEN_LVL=0 POLLEN_PLANT="" AIR_UV="" AIR_AQI=""
+	[ -f "$POLLEN_ENV" ] && . "$POLLEN_ENV"
+	# Pressure: the number, what the barometer says for the next hours and the change.
+	box_title 590 "$T_PRESS"
+	fb_image "$DIR/ui/ic-presiune.png" 562 476 56 40
+	if [ -n "$W_PRESS" ]; then
+		pr_p=$(fit_px "$F_BOLD" 51 128 "$W_PRESS")
+		fb_ctext "$F_BOLD" "$pr_p" $((568 - pr_p / 2)) 590 "$W_PRESS"
+		[ -n "$W_PRESS_TR" ] && fb_ctext "$F_REG" "$(fit_px "$F_REG" 25 138 "$(echo "$T_PRESSTR" | cut -d'|' -f"$W_PRESS_TR")")" 599 590 "$(echo "$T_PRESSTR" | cut -d'|' -f"$W_PRESS_TR")"
+		if [ -n "$W_PRESS_D" ]; then
+			case $W_PRESS_D in -*) pd_t="−${W_PRESS_D#-}" ;; 0) pd_t=0 ;; *) pd_t="+$W_PRESS_D" ;; esac
+			fb_ctext "$F_REG" 25 629 590 "$pd_t hPa / 4 h" -C GRAY4
+		fi
+	else
+		fb_ctext "$F_BOLD" 51 543 590 "–"
+	fi
+	# UV index: only in the daytime under a clear, mostly clear or partly cloudy sky (codes 0-2),
+	# else the relative humidity.
+	sb_uv=${AIR_UV:-$W_UV}
+	[ "$W_IS_DAY" = 1 ] && [ "${W_CODE:-3}" -le 2 ] 2>/dev/null || sb_uv=""
+	if [ -n "$sb_uv" ]; then
+		box_title 748 "$T_UV"
+		ICON=clear-day
+		draw_icon 716 468 64
+		if [ "$sb_uv" -le 2 ]; then uvl=1; elif [ "$sb_uv" -le 5 ]; then uvl=2
+		elif [ "$sb_uv" -le 7 ]; then uvl=3; elif [ "$sb_uv" -le 10 ]; then uvl=4; else uvl=5; fi
+		fb_ctext "$F_BOLD" 51 543 748 "$sb_uv"
+		uvw=$(echo "$T_UVLV" | cut -d'|' -f"$uvl")
+		fb_ctext "$F_REG" "$(fit_px "$F_REG" 25 138 "$uvw")" 599 748 "$uvw"
+		[ -n "$W_HUM" ] && fb_ctext "$F_REG" 25 629 748 "$T_HUMS $W_HUM%" -C GRAY4
+	else
+		box_title 748 "$T_HUM"
+		ICON=drizzle
+		draw_icon 716 468 64
+		if [ -n "$W_HUM" ]; then
+			if [ "$W_HUM" -lt 25 ]; then hul=1; elif [ "$W_HUM" -lt 40 ]; then hul=2
+			elif [ "$W_HUM" -le 60 ]; then hul=3; elif [ "$W_HUM" -le 80 ]; then hul=4; else hul=5; fi
+			fb_ctext "$F_BOLD" 51 543 748 "$W_HUM%"
+			huw=$(echo "$T_HUMLV" | cut -d'|' -f"$hul")
+			fb_ctext "$F_REG" "$(fit_px "$F_REG" 25 138 "$huw")" 599 748 "$huw"
+		else
+			fb_ctext "$F_BOLD" 51 543 748 "–"
+		fi
+	fi
+	# Third box.
+	case $(box_idx) in
+	0 | 1)
+		if [ "$(box_idx)" = 1 ]; then
+			box_title 908 "$T_MOON"
+			moon_times
+			sb_r=$M_RISE sb_s=$M_SET
+		else
+			box_title 908 "$T_SUN"
+			sb_r=$W_SUNRISE sb_s=$W_SUNSET
+		fi
+		fb_ctext "$F_REG" 25 470 908 "$T_SUNRISE" -C GRAY4
+		fb_ctext "$F_BOLD" 34 497 908 "$(clock_fmt "$sb_r")"
+		fb_ctext "$F_REG" 25 565 908 "$T_SUNSET" -C GRAY4
+		fb_ctext "$F_BOLD" 34 592 908 "$(clock_fmt "$sb_s")"
+		;;
+	2)
+		# European AQI: 0-20 good, 20-40 fair, 40-60 moderate, 60-80 poor, 80-100 very poor.
+		box_title 908 "$T_AQI"
+		aq_l=0
+		if [ -n "$AIR_AQI" ]; then
+			aq_l=$((AIR_AQI / 20 + 1))
+			[ "$aq_l" -gt 6 ] && aq_l=6
+		fi
+		draw_level_box_l 908 "$AIR_AQI" "$aq_l" 6 "$T_AQILV"
+		;;
+	3)
+		box_title 908 "$T_POLLEN"
+		if [ "${POLLEN_LVL:-0}" -gt 0 ]; then
+			fb_ctext "$F_BOLD" 31 530 908 "$(echo "$T_POLLV" | cut -d'|' -f"$POLLEN_LVL")"
+			pp=$T_NOPOLLEN
+			[ -n "$POLLEN_PLANT" ] && pp=$(plant_name "$POLLEN_PLANT")
+			fb_ctext "$F_REG" 25 575 908 "$pp"
+		else
+			fb_ctext "$F_BOLD" 31 530 908 "–"
+			fb_ctext "$F_REG" 25 575 908 "$T_NODATA2"
+		fi
+		draw_scale $((908 - 60)) 626 4 "${POLLEN_LVL:-0}" 27
 		;;
 	esac
 }
 
-# Landscape screen: the current weather in a framed panel on the left (warnings at its top); on
-# the right the clock, then the day cards, the precipitation box or the day capsules with the
-# sun / UV / pollen box.
+# Landscape screen (v2.069, mock-up approved on 2 Dec 2026): the framed panel on the left with the
+# current weather; on the right the clock, then (simple view) two 3-hour boxes, the good hours
+# outside and the bottom row, or (5-day view) the day cards.
 draw_landscape() {
-	if [ -z "$ST_FETCHED" ]; then chrome=l-antet
-	elif [ "$LAYOUT" = weather ]; then chrome=l-5zile
-	else chrome=l-simplu; fi
+	if [ -z "$ST_FETCHED" ]; then chrome=l-nou
+	elif [ "$LAYOUT" = weather ]; then chrome=l-nou-5zile
+	else chrome=l-nou-simplu; fi
 	draw_chrome "$chrome"
 	draw_swipe_dots
 	draw_clock
@@ -1928,26 +2182,9 @@ draw_landscape() {
 		fb_text "$F_BOLD" 36 360 40 524 "$T_LOADING"
 		return 0
 	fi
-	draw_warnings
-	if [ "$WARN_SHOWN" = 0 ]; then
-		# No codes: icon and temperature centred in the two halves of the panel above the
-		# texts.
-		draw_now_split 270 57 488 430 82 67
-	else
-		# Codes (1 or 2): the free area under them split in two halves side by side, the
-		# temperature centred in the left one and the icon in the right one (v2.067).
-		draw_now_pair 50 $((WARN_BOT + 4)) 490 484 172
-	fi
-	# Under the description: "Resimțit", max / min, wind; then the city.
-	dpx=$(fit_px "$F_BOLD" 42 420 "$NOW_DESC")
-	fb_ltext "$F_BOLD" "$dpx" 490 59 "$NOW_DESC"
-	[ -n "$feels" ] && fb_ltext "$F_REG" $TXT_INFO 540 59 "$feels"
-	[ -n "$hilo" ] && fb_ltext "$F_REG" $TXT_INFO 578 59 "$hilo"
-	[ -n "$wind" ] && fb_ltext "$F_REG" $TXT_INFO 616 59 "$wind"
-	cpx=$(fit_px "$F_BOLD" $TXT_CITY 420 "$CITY_LABEL")
-	fb_ltext "$F_BOLD" "$cpx" 664 57 "$CITY_LABEL"
+	draw_panel_l
 	case $chrome in
-	l-5zile)
+	l-nou-5zile)
 		for lc in "516|1|$T_DAY1" "758|2|$T_DAY2"; do
 			lx=${lc%%|*} lr=${lc#*|}
 			day_data "${lr%%|*}"
@@ -1960,8 +2197,9 @@ draw_landscape() {
 		draw_day_cols 3 510 160 416 488 82 606 36 46
 		;;
 	*)
-		draw_capsules 516 160 148 156 46 216 86 311 31 357 22 391 21
-		draw_sun_box
+		draw_caps_l
+		draw_good_l
+		draw_bottom_l
 		;;
 	esac
 }
@@ -2028,9 +2266,21 @@ draw_status() {
 				[ "$ptw" -gt "$pw" ] && pw=$ptw
 			done
 			pw=$((pw + 20))
-			px0=$((bat_left - 12 - pw))
-			fb_pill $((gy - 6)) "$px0" "$pw" 36 WHITE
-			fb_ctext "$F_BOLD" "$ppx" $((gy - 6 + (36 - ppx) / 2)) $((px0 + pw / 2)) "$msg" -O
+			px0=$((bat_left - 12 - pw)) pt0=$((gy - 6)) ph=36
+			if [ "$ORIENT" != landscape ]; then
+				# Portrait (v2.069): a fixed box right of the localities button, regular text.
+				ppx=$(fit_px "$F_REG" 25 $((P_PILL_W - 24)) "$msg")
+				px0=$P_PILL_X pw=$P_PILL_W pt0=$((gy - 10)) ph=40
+				fb_pill "$pt0" "$px0" "$pw" "$ph" WHITE
+				fb_ctext "$F_REG" "$ppx" $((pt0 + (ph - ppx) / 2)) $((px0 + pw / 2)) "$msg" -O
+			else
+				# Landscape (v2.069): a fixed box under the cards, short regular text.
+				[ "$msg" = "$T_PROTECT" ] && msg=$T_PROTECTS
+				ppx=$(fit_px "$F_REG" 25 $((L_PILL_W - 24)) "$msg")
+				px0=$L_PILL_X pw=$L_PILL_W pt0=$((gy - 12)) ph=40
+				fb_pill "$pt0" "$px0" "$pw" "$ph" WHITE
+				fb_ctext "$F_REG" "$ppx" $((pt0 + (ph - ppx) / 2)) $((px0 + pw / 2)) "$msg" -O
+			fi
 			bat_left=$px0
 		fi
 	fi
@@ -2051,10 +2301,12 @@ draw_status() {
 	fi
 	[ -n "$upd" ] || return 0
 	if [ "$ORIENT" = landscape ]; then
-		fb_rtext "$font" 27 "$UPD_Y" "$UPD_R" "$upd" -C "$color"
+		fb_rtext "$font" 25 "$UPD_Y" "$UPD_R" "$upd" -C "$color"
 	else
-		upx=$(fit_px "$font" 27 $((bat_left - UPD_L - 14)) "$upd")
-		fb_ltext "$font" "$upx" "$UPD_Y" "$UPD_L" "$upd" -C "$color"
+		# Portrait (v2.069): top right, 22 px (FBInk 25), dark gray.
+		[ "$color" = GRAY5 ] && color=GRAY4
+		upx=$(fit_px "$font" 25 270 "$upd")
+		fb_rtext "$font" "$upx" "$UPD_Y" "$UPD_R" "$upd" -C "$color"
 	fi
 }
 
@@ -2063,26 +2315,31 @@ draw_status() {
 set_bands() {
 	BTN=64
 	if [ "$ORIENT" = landscape ]; then
-		CLK_PX=58 CLOCK_TOP=18 CLK_R=826 CLK_L=560 CLOCK_H=58 DATE_Y=74 DATE_R=825
+		# v2.069: clock 48 px (FBInk 54), date 22 px (25) under it, as in the mock-up.
+		CLK_PX=54 CLOCK_TOP=21 CLK_R=826 CLK_L=560 CLOCK_H=54 DATE_Y=77 DATE_R=825 DATE_PX=25
 		B_MENU="846 680" B_LIGHT="846 24" B_EXIT="920 24" B_CITY="920 680"
 		MENU_X=604 MENU_Y=228 B_LIGHT_R=984
 		# Menu tip: points down at the ☰ button (8 rows of 54 since 2.066).
 		MENU_TIP="866 $((228 + 432 - 2)) jos"
-		WARN_L=54 WARN_Y=68 WARN_LW=330
-		BAT_R=836 BAT_Y=702 UPD_R=984 UPD_Y=111
+		WARN_L=54 L_WARN_BOT=130
+		BAT_R=836 BAT_Y=702 UPD_R=984 UPD_Y=113 L_PILL_X=516 L_PILL_W=190
 		# ST1 reaches the left edge of the right column, so the longest battery message
 		# ("Încarcă bateria") is wiped too when it changes.
-		ST1="694 506 330 40" ST2="108 520 464 32"
+		ST1="688 506 330 48" ST2="108 520 464 32"
 		SW_TOP=60 SW_BOT=700
 	else
-		CLK_PX=50 CLOCK_TOP=17 CLK_R=561 CLK_L=330 CLOCK_H=50 DATE_Y=71 DATE_R=567
+		# v2.069: clock 48 px (FBInk 54), date 22 px (25) under it, as in the mock-up.
+		CLK_PX=54 CLOCK_TOP=22 CLK_R=562 CLK_L=330 CLOCK_H=58 DATE_Y=80 DATE_R=562 DATE_PX=25
 		B_MENU="40 24" B_LIGHT="580 24" B_EXIT="654 24" B_CITY="40 944"
 		MENU_X=40 MENU_Y=104 B_LIGHT_R=718
 		# Menu tip: points up at the ☰ button.
 		MENU_TIP="60 92 sus"
-		WARN_R=718 WARN_Y=102 WARN_LW=330
-		BAT_R=718 BAT_Y=966 UPD_L=123 UPD_Y=970
-		ST1="958 110 608 44" ST2=""
+		WARN_R=718
+		# v2.069: the battery and its message box in the footer (box at x 112, 300 wide), the
+		# update time top right, over the corner of the weather icon (ST2 is the icon's square:
+		# refresh_status draws the icon again under the new text).
+		BAT_R=718 BAT_Y=976 UPD_R=718 UPD_Y=132 P_PILL_X=112 P_PILL_W=300 P_WARN_BOT=548
+		ST1="952 108 610 60" ST2="128 433 285 276"
 		SW_TOP=110 SW_BOT=930
 	fi
 	MENU_W=380 MENU_H=432 LP_W=340 LP_H=150
@@ -2101,6 +2358,11 @@ refresh_status() {
 		set -- $rs
 		fb_rect "$1" "$2" "$3" "$4" WHITE
 	done
+	# Portrait: ST2 is the weather icon's square (the update time is drawn over its corner).
+	if [ "$ORIENT" != landscape ] && [ -n "$ST_FETCHED" ]; then
+		describe "$W_CODE" "$W_IS_DAY" "$W_GUST"
+		draw_icon 433 133 270
+	fi
 	draw_status
 	for rs in "$ST1" "$ST2"; do
 		[ -n "$rs" ] || continue
@@ -2121,7 +2383,7 @@ draw_partial() {
 # Current-weather strings shared by the layouts: ICON, NOW_DESC, hilo, feels, wind, rain_text,
 # PREC_SNOW (1 when the precipitation due is mostly snow) and CITY_LABEL.
 prepare_now() {
-	describe "$W_CODE" "$W_IS_DAY"
+	describe "$W_CODE" "$W_IS_DAY" "$W_GUST"
 	NOW_DESC=$DESC NOW_ICON=$ICON
 	hilo=""
 	[ -n "$W_TMAX" ] && [ -n "$W_TMIN" ] && hilo="$T_HI $(tconv "$W_TMAX")° / $T_LO $(tconv "$W_TMIN")°"
@@ -2138,6 +2400,7 @@ prepare_now() {
 		fi
 	fi
 	# In capitals, like the box titles: "RESIMȚIT -7°", "MAX -1° / MIN -6°", "VÂNT 14 KM/H".
+	feels_m=$feels wind_m=$wind
 	feels=$(upper "$feels") hilo=$(upper "$hilo") wind=$(upper "$wind")
 	CITY_LABEL=$(city_label)
 
@@ -2350,7 +2613,8 @@ draw_warn_popup() {
 	[ "$wbh" -gt $((CH - 8)) ] && wbh=$((wbh - WB_SRC)) wsrc=0
 	# Under the last box, the tip pointing at it; moved up (without a tip) when it would not fit.
 	wnb=$(wc -l <"$STATE/warnbox" 2>/dev/null)
-	wbt=$((WARN_Y + ${wnb:-1} * 116 + 2))
+	wbt=$((L_WARN_BOT + 14))
+	[ "$ORIENT" != landscape ] && wbt=$((P_WARN_BOT + 14))
 	wtip=1
 	if [ $((wbt + wbh)) -gt $((CH - 8)) ]; then
 		wbt=$((CH - 8 - wbh)) wtip=0

@@ -1,4 +1,4 @@
-# Meteo Alarm Kindle: changelog (latest: v2.068)
+# Meteo Alarm Kindle: changelog (latest: v2.069)
 
 Weather clock with MeteoAlarm warnings for the Kindle Paperwhite 1: a KUAL extension (shell
 script + FBInk). It runs through KUAL (Kindle Unified Application Launcher) and grew out of
@@ -7,8 +7,39 @@ Weather, UV index, air quality and pollen from Open-Meteo (MET Norway as the fal
 
 ## Version
 
-2.068: rain in 3-hour boxes shaped like the day boxes (only the wet ones, the next days fill the rest); false taps during a full screen refresh and on the top edge are ignored (one closed the app). 2.067: landscape with codes: temperature and icon centred side by side under the codes; Pressure box says what the next 4 hours bring; one rounded status box for "Protecție baterie ON" / charging / charge me. 2.066: Protecție 80% (battery care on the charger). 2.065: the 12-hour precipitation chart becomes 12 small hourly boxes (hour, probability, amount), titled PLOI or ZĂPADĂ. 2.064: codes of the same color in one box, one details bubble for all codes that shows at once and closes by itself after 5 s. 2.063: MET Norway fallback forecast, automatic Wi-Fi restart and slower retries without network, warnings of the same color and period in one box with a details bubble, 5-day log with a separate file of unsolved errors. 2.062: UV index from the air quality service (humidity without it), moon / pressure / air quality boxes, low-battery light blink and pause. 2.061: portrait no-codes layout side by side, ☰ menu order, fixes from the 2.06 log. 2.06: menus close at once, Kobo-style light bar, battery text fix, version in the log. 2.055: larger box titles, separate boxes, capitals for the info lines, icon fixes. 2.054: no-codes layout, "now" marker, light panel fixes. 2.053: faster city picker, pressed buttons, larger light panel. 2.052: renamed to Meteo Alarm Kindle. 2.051: small design fixes. 2.05: layout fixes after the second Kindle test. 2.04: Back / Close / Next row in the city picker. 2.03: the city picker is a speech bubble. 2.02: fixes from the first test on the Kindle. 2.01 was the first release of the new interface (2.xx).
+2.069: new weather icons (14) and redesigned portrait and landscape screens; hail for codes 96/99, strong wind for gusts of 50 km/h or more (also for the next days); pressure trend over 4 h; a landscape box that rotates between sun, moon, air quality and pollen. 2.068: rain in 3-hour boxes shaped like the day boxes (only the wet ones, the next days fill the rest); false taps during a full screen refresh and on the top edge are ignored (one closed the app). 2.067: landscape with codes: temperature and icon centred side by side under the codes; Pressure box says what the next 4 hours bring; one rounded status box for "Protecție baterie ON" / charging / charge me. 2.066: Protecție 80% (battery care on the charger). 2.065: the 12-hour precipitation chart becomes 12 small hourly boxes (hour, probability, amount), titled PLOI or ZĂPADĂ. 2.064: codes of the same color in one box, one details bubble for all codes that shows at once and closes by itself after 5 s. 2.063: MET Norway fallback forecast, automatic Wi-Fi restart and slower retries without network, warnings of the same color and period in one box with a details bubble, 5-day log with a separate file of unsolved errors. 2.062: UV index from the air quality service (humidity without it), moon / pressure / air quality boxes, low-battery light blink and pause. 2.061: portrait no-codes layout side by side, ☰ menu order, fixes from the 2.06 log. 2.06: menus close at once, Kobo-style light bar, battery text fix, version in the log. 2.055: larger box titles, separate boxes, capitals for the info lines, icon fixes. 2.054: no-codes layout, "now" marker, light panel fixes. 2.053: faster city picker, pressed buttons, larger light panel. 2.052: renamed to Meteo Alarm Kindle. 2.051: small design fixes. 2.05: layout fixes after the second Kindle test. 2.04: Back / Close / Next row in the city picker. 2.03: the city picker is a speech bubble. 2.02: fixes from the first test on the Kindle. 2.01 was the first release of the new interface (2.xx).
 The 1.xx series is the old interface (last: 1.35).
+
+## What is new in 2.069
+
+- **New weather icons (14):** clear day/night, partly cloudy day/night, cloudy, fog, drizzle,
+  rain, heavy rain, snow, sleet, hail, thunderstorm, strong wind. The day boxes use the same set.
+  Hail is shown for weather codes 96 and 99. Strong wind means gusts of at least 50 km/h without
+  precipitation (`WIND_GUST=50`), also for the next days.
+- **Portrait redesigned:** city, a large temperature next to the icon, one warning band ("+N"
+  when there are more; a tap shows all codes), a "today in short" block (rain, good hours to be
+  outside, the night), tomorrow and four more days, and a fixed battery pill at the bottom.
+- **Landscape redesigned in the same style:** left panel with the warning band, icon,
+  temperature, description, feels-like and wind, max/min and the city. Right side: two 3-hour
+  boxes, a "good hours outside" row, then PRESSURE (with the change over 4 h), UV (humidity at
+  night or under clouds) and a box that switches every 15 minutes between sun, moon, air quality
+  and pollen. The 5-day list keeps the day cards.
+- Lighter warning band colors; the landscape temperature is centred in the space left of the icon.
+- **Never "-0".** A temperature that rounds to zero (for example -0.3 °C) always shows as "0".
+- **Full refresh only when needed.** The flashing full redraw at each quarter of an hour, and the
+  one after each weather update, now happen only when something on the screen changed (weather,
+  warnings, air, pollen, settings, the hour), and at least every `GHOST_HOURS` hours (6) against
+  ghosting. Otherwise only the clock and the status texts are redrawn. The box that switches
+  between sun, moon, air quality and pollen still turns every 15 minutes, refreshing only its own
+  rectangle.
+- **Light follows the sun.** From sunset: level 3 (Mediu); from 23:00: level 1 (Minim, it does not
+  go out); at sunrise, in any season: off. With or without the charger. A level set by hand stays
+  until the next change.
+- **Low battery: a big plug icon instead of the blinking light.** At 25% or less, with the charger
+  away for 2 minutes (`UNPLUG_SECS`; a socket that cuts the current for a few seconds does not
+  count), a large grey plug with a black outline covers the boxes. At 21% (`LIGHT_OFF_AT`) the
+  light goes off; when the charger is back, the icon goes and the light follows the time of day.
+- All buttons (☰, light, ✕, cities) and menus work as before. The screensaver did not change.
 
 ## What is new in 2.068
 

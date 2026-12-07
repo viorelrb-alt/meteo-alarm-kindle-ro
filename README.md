@@ -2,7 +2,7 @@
 
 Turn an old **Kindle Paperwhite 1** into a **weather clock with official weather warnings**. It runs on the Kindle itself. No server, no extra hardware, no API key.
 
-**Latest version: v2.068** · [Download the zip](Update%20last%20version/MeteoAlarmKindle-v2.068.zip?raw=1) · [Changelog](docs/CHANGELOG.md) · [Install](docs/INSTALL.md) · [Română](#în-limba-română)
+**Latest version: v2.069** · [Download the zip](Update%20last%20version/MeteoAlarmKindle-v2.069.zip?raw=1) · [Changelog](docs/CHANGELOG.md) · [Install](docs/INSTALL.md) · [Română](#în-limba-română)
 
 <p>
   <img src="docs/images/kindle-v206-landscape.jpg" width="58%" alt="Meteo Alarm Kindle on a Kindle Paperwhite 1, landscape, rain view">
@@ -28,7 +28,7 @@ Turn an old **Kindle Paperwhite 1** into a **weather clock with official weather
 - **315 towns** in all 41 counties and Bucharest. The city shows its county code ("Călărași, CL"). The **favourites are the last 3 cities you chose**. Add your own in `cities.txt`.
 - **Battery protection (Protecție 80%)**: when the Kindle is left on the charger, charging stops at 80% and starts again at 75%, so the battery is not kept full all day. The status bar shows "Protecție baterie ON" in a rounded box. Turn it off from the ☰ menu; KUAL has "Încarcă o dată la 100%" for a full charge. Idea from [ereader-charge-limit](https://github.com/chengandre/ereader-charge-limit) by chengandre, rewritten for the Paperwhite 1.
 - **One ☰ menu**: orientation, view, rotate, refresh, °C/°F, 12h/24h, battery protection, Romanian/English. The last used choice moves to the top.
-- **Front light**: swipe up or down on the left edge, like a Kobo. The light button shows a 24-step light bar. Auto light at sunset, at night and on low battery. At 21% battery a lit light blinks 4 times, goes off, and the auto light pauses until the battery is back at 50%.
+- **Front light**: swipe up or down on the left edge, like a Kobo. The light button shows a 24-step light bar. Auto light: level 3 from sunset, level 1 from 23:00, off at sunrise. Under 25% battery (charger away) a big plug icon covers the boxes, and at 21% the light goes off until the charger is back.
 - Pop-ups close at once and the clock updates every minute without flashing. A full refresh every 15 minutes clears e-ink ghosting.
 - Battery status, and the weather is fetched every 15 minutes (every hour at night).
 
@@ -61,11 +61,11 @@ Turn an old **Kindle Paperwhite 1** into a **weather clock with official weather
 
 ## Install
 
-Short version: jailbreak the Kindle, install KUAL, copy the `extensions` folder from the [v2.068 zip](Update%20last%20version/MeteoAlarmKindle-v2.068.zip?raw=1) to the Kindle root, then open **KUAL > Meteo Alarm Kindle**. Full steps: [docs/INSTALL.md](docs/INSTALL.md).
+Short version: jailbreak the Kindle, install KUAL, copy the `extensions` folder from the [v2.069 zip](Update%20last%20version/MeteoAlarmKindle-v2.069.zip?raw=1) to the Kindle root, then open **KUAL > Meteo Alarm Kindle**. Full steps: [docs/INSTALL.md](docs/INSTALL.md).
 
-Folders: [`Update last version/`](Update%20last%20version/) holds only the current release zip; its [`back-up previous version/`](Update%20last%20version/back-up%20previous%20version/) folder holds only the release before it (now v2.067). Older versions are in the [Releases](https://github.com/viorelrb-alt/meteo-alarm-kindle-ro/releases) and in the git history.
+Folders: [`Update last version/`](Update%20last%20version/) holds only the current release zip; its [`back-up previous version/`](Update%20last%20version/back-up%20previous%20version/) folder holds only the release before it (now v2.068). Older versions are in the [Releases](https://github.com/viorelrb-alt/meteo-alarm-kindle-ro/releases) and in the git history.
 
-Tested on a **Kindle Paperwhite 1, firmware 5.6.1.1**. Each 2.0x version was tested on the Kindle. The 2.066 battery protection was tested on the Kindle on 11 and 12 Nov 2026 (it held the battery between 75% and 80% all day). The 2.067 layout was checked in PC previews and installed on the Kindle on 12 Nov 2026. The 2.068 rain boxes and the false-tap fix were checked in a PC simulator and installed on the Kindle on 13 Nov 2026.
+Tested on a **Kindle Paperwhite 1, firmware 5.6.1.1**. Each 2.0x version was tested on the Kindle. The 2.066 battery protection was tested on the Kindle on 11 and 12 Nov 2026 (it held the battery between 75% and 80% all day). The 2.067 layout was checked in PC previews and installed on the Kindle on 12 Nov 2026. The 2.068 rain boxes and the false-tap fix were checked in a PC simulator and installed on the Kindle on 13 Nov 2026. The 2.069 redesign (new icons, new portrait and landscape screens) was checked in a PC simulator and installed on the Kindle on 3 Dec 2026.
 
 ## Lock screen add-on
 
@@ -104,9 +104,9 @@ Ce face:
 - 315 localități din toate cele 41 de județe și București. Favoritele sunt ultimele 3 localități alese.
 - Meniul ☰: orientare, vedere, rotire, actualizare, °C/°F, 12h/24h, protecție 80%, română/engleză.
 - În peisaj: Soare / UV / Polen. UV-ul vine de la serviciul de calitate a aerului și apare ziua, la Senin, Predominant senin sau Parțial noros; altfel apare Umiditatea. În vederea simplă, casetele alternează la 15 minute cu Lună / Presiune / ICA (indicele european de calitate a aerului).
-- Lumina se reglează glisând pe marginea stângă, ca pe Kobo. La 21% baterie, lumina clipește de 4 ori, se stinge, iar aprinderea automată stă pe pauză până la 50%.
+- Lumina se reglează glisând pe marginea stângă, ca pe Kobo. Lumina automată: nivel 3 de la apus, nivel 1 de la 23:00, stinsă la răsărit. Sub 25% baterie (fără încărcător) apare un ștecher mare peste casete, iar la 21% lumina se stinge până se pune încărcătorul.
 
-Instalare: faci jailbreak, instalezi KUAL, copiezi folderul `extensions` din [arhiva v2.068](Update%20last%20version/MeteoAlarmKindle-v2.068.zip?raw=1) în rădăcina Kindle-ului și pornești din KUAL meniul „Meteo Alarm Kindle”. Dacă ai avut o versiune veche, șterge folderul `extensions/rekindle`. Detalii în `extensions/meteoalarmkindle/CITESTE.txt`. Folderul `Update last version` are doar ultima versiune, iar `back-up previous version` din el are doar versiunea dinainte.
+Instalare: faci jailbreak, instalezi KUAL, copiezi folderul `extensions` din [arhiva v2.069](Update%20last%20version/MeteoAlarmKindle-v2.069.zip?raw=1) în rădăcina Kindle-ului și pornești din KUAL meniul „Meteo Alarm Kindle”. Dacă ai avut o versiune veche, șterge folderul `extensions/rekindle`. Detalii în `extensions/meteoalarmkindle/CITESTE.txt`. Folderul `Update last version` are doar ultima versiune, iar `back-up previous version` din el are doar versiunea dinainte.
 
 Proiectul a fost creat de cineva din România, ca să refolosească un Kindle vechi uitat într-un sertar. A pornit de la proiectul open-source **rekindle** (Chaozhuang22). Designul, ideile și testele pe Kindle îi aparțin autorului. Codul a fost scris de Claude, asistentul AI al companiei Anthropic.
 

@@ -35,6 +35,11 @@ The 1.xx series is the old interface (last: 1.35).
 - **Light follows the sun.** From sunset: level 3 (Mediu); from 23:00: level 1 (Minim, it does not
   go out); at sunrise, in any season: off. With or without the charger. A level set by hand stays
   until the next change.
+- **Steady charging message.** The "Protecție ON" / "Se încarcă" / "Încarcă bateria" box changes on
+  the screen only when the new state has lasted 5 minutes (`CHG_STABLE_SECS=300`). A socket that
+  cuts the current for a few seconds at a time had made it appear and disappear 577 times in
+  two days. The protection decisions are logged once per 5 minutes at most (`CHG_LOG_SECS=300`),
+  with a count of the ones left out; the log had 12,700 charge lines in two days.
 - **Low battery: a big plug icon instead of the blinking light.** At 25% or less, with the charger
   away for 2 minutes (`UNPLUG_SECS`; a socket that cuts the current for a few seconds does not
   count), a large grey plug with a black outline covers the boxes. At 21% (`LIGHT_OFF_AT`) the

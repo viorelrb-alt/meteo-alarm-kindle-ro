@@ -2207,6 +2207,36 @@ draw_landscape() {
 
 # Status inputs: battery level, charging, weather fetch time and whether it is stale.
 # Sources $WEATHER_ENV. STATUS_KEY changes exactly when the status texts would look different.
+# 2.069: the charging / protection message (ST_CHG, ST_PROT) changes on the screen only when the
+# new state has lasted CHG_STABLE_SECS (300 s). A socket that cuts the current for a few seconds
+# at a time made "Protecție ON" appear and disappear 577 times in two days. ST_CHG_RAW stays the
+# raw reading (plug_track). The first reading is taken as it is.
+chg_debounce() {
+	cd_raw="${ST_CHG:-0} ${ST_PROT:-0}"
+	cd_now=$(date +%s)
+	cd_shown=$(cat "$STATE/chg_shown" 2>/dev/null)
+	if [ -z "$cd_shown" ]; then
+		cd_shown=$cd_raw
+		echo "$cd_raw" >"$STATE/chg_shown"
+		echo "$cd_raw" >"$STATE/chg_raw"
+		echo "$cd_now" >"$STATE/chg_since"
+	fi
+	if [ "$cd_raw" != "$(cat "$STATE/chg_raw" 2>/dev/null)" ]; then
+		echo "$cd_raw" >"$STATE/chg_raw"
+		echo "$cd_now" >"$STATE/chg_since"
+	fi
+	if [ "$cd_raw" != "$cd_shown" ]; then
+		cd_since=$(cat "$STATE/chg_since" 2>/dev/null)
+		if [ $((cd_now - ${cd_since:-$cd_now})) -ge "${CHG_STABLE_SECS:-300}" ]; then
+			log "status: charge message $cd_shown -> $cd_raw (stable $((cd_now - cd_since)) s)"
+			cd_shown=$cd_raw
+			echo "$cd_shown" >"$STATE/chg_shown"
+		fi
+	fi
+	set -- $cd_shown
+	ST_CHG=$1 ST_PROT=$2
+}
+
 read_status() {
 	ST_FETCHED="" ST_OFFLINE=0
 	if [ -f "$WEATHER_ENV" ]; then
@@ -2217,12 +2247,14 @@ read_status() {
 	fi
 	ST_LVL=$(lipc-get-prop com.lab126.powerd battLevel 2>/dev/null)
 	ST_CHG=$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null)
+	ST_CHG_RAW=$ST_CHG
 	ST_BUSY=0
 	[ -f "$STATE/fetching" ] && ST_BUSY=1
 	[ -f "$STATE/wifirestart" ] && ST_BUSY=2
 	ST_SRC=${W_SOURCE:-om}
 	ST_PROT=0
 	[ -f "$STATE/protect" ] && ST_PROT=1
+	chg_debounce
 	STATUS_KEY="$ST_LVL $ST_CHG $ST_PROT $ST_FETCHED $ST_OFFLINE $ST_BUSY $ST_SRC"
 }
 
@@ -3664,7 +3696,7 @@ LOW_CHANGED=0
 # The moment the charger was last seen ("connected", or powerd says charging).
 plug_track() {
 	pt_c=$(cat "$CHG_CONN" 2>/dev/null)
-	if [ "$pt_c" = 1 ] || [ "$ST_CHG" = 1 ]; then date +%s >"$STATE/plugged_at"; fi
+	if [ "$pt_c" = 1 ] || [ "${ST_CHG_RAW:-$ST_CHG}" = 1 ]; then date +%s >"$STATE/plugged_at"; fi
 }
 battery_light() {
 	[ -n "$ST_LVL" ] || return 0
@@ -3743,9 +3775,22 @@ PROTECT_SEL=$DIR/protectie.sel
 FULL_SEL=$DIR/full.sel
 
 # charge_set 0|1 WHY: write the charger switch and log it (with what reads back).
+# The protection decisions are logged once per CHG_LOG_SECS (300 s) at most, with a count of the
+# ones left out: the socket's on/off cycle made 12,700 lines in two days (2.069).
+CL_LAST=0 CL_SKIP=0
+charge_log() {
+	cl_now=$(date +%s)
+	if [ $((cl_now - CL_LAST)) -ge "${CHG_LOG_SECS:-300}" ]; then
+		[ "$CL_SKIP" -gt 0 ] && log "charge: $CL_SKIP more changes since the last line (not logged one by one)"
+		CL_SKIP=0 CL_LAST=$cl_now
+		log "$1"
+	else
+		CL_SKIP=$((CL_SKIP + 1))
+	fi
+}
 charge_set() {
 	echo "$1" >"$CHG_SW" 2>/dev/null
-	log "charge: $2, switch $1 (reads $(cat "$CHG_SW" 2>/dev/null)), battery ${cg_cap:-?}%"
+	charge_log "charge: $2, switch $1 (reads $(cat "$CHG_SW" 2>/dev/null)), battery ${cg_cap:-?}%"
 }
 
 # Give charging back to the driver if the protection had stopped it.
@@ -3822,7 +3867,7 @@ run() {
 	# Left over from an app that did not stop cleanly: charging back on first.
 	charge_release "left over at start"
 	rm -f "$STATE/fullplugged"
-	rm -f "$STATE/redraw" "$STATE/softdraw" "$STATE/fetchnow" "$STATE/layoutreq" "$STATE/lightidx" "$STATE/picker" "$STATE/refetch" "$STATE/menu" "$STATE/fetching" "$STATE/drawing" "$STATE/under.fb" "$STATE/clockdraw" "$STATE/menuorder" "$STATE/wifirestart" "$STATE/lowbatt"
+	rm -f "$STATE/redraw" "$STATE/softdraw" "$STATE/fetchnow" "$STATE/layoutreq" "$STATE/lightidx" "$STATE/picker" "$STATE/refetch" "$STATE/menu" "$STATE/fetching" "$STATE/drawing" "$STATE/under.fb" "$STATE/clockdraw" "$STATE/menuorder" "$STATE/wifirestart" "$STATE/lowbatt" "$STATE/chg_shown" "$STATE/chg_raw" "$STATE/chg_since"
 	load_city
 	recent_init
 	echo "$NATIVE_ROTA" >"$STATE/rota"

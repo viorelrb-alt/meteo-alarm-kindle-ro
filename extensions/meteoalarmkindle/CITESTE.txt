@@ -31,6 +31,10 @@ Noutăți v2.069 (ecran nou, iconuri noi):
 - Lumina urmează soarele: de la apus nivel 3 (Mediu), de la 23:00 nivel 1 (Minim, nu se stinge),
   la răsărit se stinge, în orice sezon, cu sau fără încărcător. Un nivel pus manual rămâne până
   la următoarea schimbare.
+- Mesajul „Protecție ON” / „Se încarcă” / „Încarcă bateria” se schimbă pe ecran doar după ce noua
+  stare ține 5 minute (CHG_STABLE_SECS=300): o priză care taie curentul câteva secunde nu mai
+  face mesajul să apară și să dispară. Deciziile protecției se scriu în jurnal cel mult o dată la
+  5 minute (CHG_LOG_SECS=300), cu numărul celor omise.
 - Baterie sub 25% (încărcătorul lipsește 2 minute, UNPLUG_SECS): un ștecher mare, gri cu contur
   negru, acoperă casetele, în loc de lumina care clipea. La 21% (LIGHT_OFF_AT) lumina se stinge;
   la reconectare ștecherul dispare și lumina revine după ora zilei.
@@ -173,7 +177,7 @@ Starea cerului: din norii joși și medii (nu din norii înalți, subțiri). Nor
 
 Setări: meteoalarmkindle.conf (locație, fus orar, trepte de lumină, LANDSCAPE_ROTA,
 MODEL, CLOUD_REFINE, LOW_OVERCAST, NIGHT_START/NIGHT_END, NIGHT_WEATHER_MINUTES,
-AUTO_LIGHT, EVENING_LIGHT, NIGHT_LIGHT, BATT_LOW, UNPLUG_SECS, LIGHT_OFF_AT, GHOST_HOURS, SHOW_FEELS, WARNINGS, POLLEN,
+AUTO_LIGHT, EVENING_LIGHT, NIGHT_LIGHT, BATT_LOW, UNPLUG_SECS, LIGHT_OFF_AT, GHOST_HOURS, CHG_STABLE_SECS, CHG_LOG_SECS, SHOW_FEELS, WARNINGS, POLLEN,
 ALT_BOXES, MENU_SECONDS, LIGHT_SECONDS, CLOSE_OUTSIDE, WARN_SECONDS, WARN_KEEP_SECONDS, WARN_FAST,
 MET_FALLBACK,
 WIFI_RESTART, NET_RETRY_MINUTES, LOG_DAYS).

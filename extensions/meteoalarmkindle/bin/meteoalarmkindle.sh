@@ -16,7 +16,7 @@
 # While running, pressing the power button exits back to the Kindle UI.
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/mnt/us/libkh/bin
-VERSION=2.069
+VERSION=2.070
 
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 . "$DIR/meteoalarmkindle.conf"
@@ -809,10 +809,13 @@ net_wait() {
 	echo "$1"
 }
 
-# One fetch round (when $next_fetch is due). On success: warnings and air quality when due,
-# redraw, next round after WEATHER_MINUTES. On failure: up to 3 retries 15 s apart (the Wi-Fi
-# is often not up right after start); then, with no network at all, the Wi-Fi is restarted
-# (at most every 10 minutes) and the next rounds wait longer and longer (net_wait).
+# One fetch round (when $next_fetch is due): the weather only (2.070). On success the next round
+# comes after WEATHER_MINUTES. The warnings and the air quality have their own times
+# (next_warn, next_pollen, see extras_round): they are asked for after the weather is on the
+# screen, and at once ("all") only for a new city, a manual refresh and when the network is
+# back. On failure: up to 3 retries 15 s apart (the Wi-Fi is often not up right after start);
+# then, with no network at all, the Wi-Fi is restarted (at most every 10 minutes) and the next
+# rounds wait longer and longer (net_wait).
 fetch_round() {
 	fr_now=$(date +%s)
 	if get_weather; then
@@ -820,15 +823,13 @@ fetch_round() {
 			log "net: back after $((fail_n + net_fail)) failed tries"
 			last_ntp=0 # the clock may have drifted meanwhile
 		fi
+		# The network was down: warnings and air at once (after the weather is drawn).
+		if [ "$1" = all ] || [ "$net_fail" -gt 0 ]; then
+			next_warn=0 next_pollen=0 warn_fail=0
+		fi
 		fail_n=0 net_fail=0
 		last_fetch=$fr_now
 		next_fetch=$((fr_now + $(weather_minutes) * 60 - 30))
-		if [ "$1" = all ] || [ $((fr_now - last_warn)) -ge $((${WARN_MINUTES:-30} * 60 - 30)) ]; then
-			fetch_warnings && last_warn=$(date +%s)
-		fi
-		if [ "$1" = all ] || [ $((fr_now - last_pollen)) -ge $((${POLLEN_MINUTES:-60} * 60 - 30)) ]; then
-			fetch_air && last_pollen=$(date +%s)
-		fi
 		return 0
 	fi
 	if [ "$fail_n" -lt 3 ]; then
@@ -845,8 +846,7 @@ fetch_round() {
 			fail_n=0 net_fail=0 last_ntp=0
 			last_fetch=$(date +%s)
 			next_fetch=$((last_fetch + $(weather_minutes) * 60 - 30))
-			fetch_warnings && last_warn=$(date +%s)
-			fetch_air && last_pollen=$(date +%s)
+			next_warn=0 next_pollen=0 warn_fail=0
 			return 0
 		fi
 	fi
@@ -858,6 +858,59 @@ fetch_round() {
 		log "weather: both sources failed ($net_fail rounds), next try in $fr_wait min"
 	fi
 	return 1
+}
+
+# After new weather data: redraw the whole screen when something on it changed (draw 1, with
+# the flash, when it is also long since the last one), else only the rotating box or nothing
+# more than the clock and status texts. Not under a pop-up.
+redraw_after_fetch() {
+	[ -f "$STATE/picker" ] || [ -f "$STATE/menu" ] && return 0
+	if screen_changed; then draw "${SC_FLASH:-0}"
+	elif box_changed; then draw_box
+	else draw_partial; fi
+}
+
+# The warnings and the air quality (2.070), after the weather is on the screen. Warnings: every
+# WARN_MINUTES (0 = never on their own); after a failed request one retry in 5 minutes, then
+# back to WARN_MINUTES. The old warnings stay on the screen until new ones come (draw_warn_band
+# notes it when they are over 2 hours old). Air quality and pollen: every POLLEN_MINUTES.
+# next_warn / next_pollen = 0 asks for them at once.
+extras_due() {
+	[ "$fail_n" = 0 ] && [ "$net_fail" = 0 ] && [ -f "$WEATHER_ENV" ] || return 1
+	ed_now=$(date +%s)
+	[ "$ed_now" -ge "$next_pollen" ] && return 0
+	[ "${WARNINGS:-1}" = 1 ] && [ "${WARN_MINUTES:-30}" -gt 0 ] && [ "$ed_now" -ge "$next_warn" ] && return 0
+	return 1
+}
+
+extras_round() {
+	ex_got=0
+	if [ "${WARNINGS:-1}" = 1 ] && [ "${WARN_MINUTES:-30}" -gt 0 ] && [ "$(date +%s)" -ge "$next_warn" ]; then
+		if fetch_warnings; then
+			warn_fail=0
+			next_warn=$(($(date +%s) + ${WARN_MINUTES:-30} * 60 - 30))
+			ex_got=1
+		elif [ "$warn_fail" = 0 ]; then
+			warn_fail=1
+			next_warn=$(($(date +%s) + 300))
+			log "warn: retry in 5 min"
+		else
+			warn_fail=0
+			next_warn=$(($(date +%s) + ${WARN_MINUTES:-30} * 60 - 30))
+			log "warn: failed twice, next try in ${WARN_MINUTES:-30} min"
+		fi
+	fi
+	if [ "$(date +%s)" -ge "$next_pollen" ]; then
+		if fetch_air; then
+			next_pollen=$(($(date +%s) + ${POLLEN_MINUTES:-60} * 60 - 30))
+			ex_got=1
+		else
+			next_pollen=$(($(date +%s) + 300))
+		fi
+	fi
+	# Redraw only when what the screen shows has changed.
+	[ "$ex_got" = 1 ] && redraw_after_fetch
+	return 0
 }
 
 # The Open-Meteo air quality service (CAMS): the UV index now (the weather model, ICON, has
@@ -935,16 +988,24 @@ fetch_warnings() {
 	key=$(echo "$area" | fold_ro)
 	feed=$STATE/warn.xml
 	via=""
-	# Plain HTTP first (the Kindle's curl is old); HTTPS without certificate checks as a fallback.
-	for u in "http://${WARN_FEED:-feeds.meteoalarm.org/feeds/meteoalarm-legacy-atom-romania}" \
-		"https://${WARN_FEED:-feeds.meteoalarm.org/feeds/meteoalarm-legacy-atom-romania}"; do
-		if curl -s -f -k -L -m 30 -o "$feed.tmp" "$u"; then
-			via=${u%%:*}
+	wt0=$(date +%s)
+	# 2.070: 15 s when old warnings are saved (they stay on the screen if this fails), 30 s when
+	# there are none. The feed got slow and unreliable (12-44 s for a request, 37 of 70 failed).
+	if [ -s "$WARN_ENV" ]; then wm=15; else wm=30; fi
+	# Plain HTTP first (the Kindle's curl is old); HTTPS without certificate checks as a fallback,
+	# but not after a time-out (curl 28: the server is slow, not the protocol).
+	for wsch in http https; do
+		curl -s -f -k -L -m "$wm" -o "$feed.tmp" "$wsch://${WARN_FEED:-feeds.meteoalarm.org/feeds/meteoalarm-legacy-atom-romania}"
+		wcurl=$?
+		if [ "$wcurl" = 0 ]; then
+			via=$wsch
 			break
 		fi
+		[ "$wcurl" = 28 ] && break
 	done
 	if [ -z "$via" ]; then
-		log "warn: fetch failed over http and https"
+		rm -f "$feed.tmp"
+		log "warn: fetch failed (curl $wcurl over $wsch) în $(($(date +%s) - wt0)) s"
 		return 1
 	fi
 	mv "$feed.tmp" "$feed"
@@ -1021,11 +1082,14 @@ fetch_warnings() {
 				printf "WARNE%d=\"%d %s %d %d\"\n", i, kl[i], kt[i], fo[keys[i]], fe[keys[i]]
 			printf "WARN_LOG=\"%d entries, %d for this area, %d kinds, areas like: %s\"\n", n, m, nk, sample
 		}')
-	echo "$res" >"$WARN_ENV.tmp" && mv "$WARN_ENV.tmp" "$WARN_ENV"
+	# WARN_AT: when these warnings were fetched (the screen notes warnings over 2 h old). Not part
+	# of the screen signature (screen_sig).
+	echo "$res
+WARN_AT=$(date +%s)" >"$WARN_ENV.tmp" && mv "$WARN_ENV.tmp" "$WARN_ENV"
 	# The bubble drawn ahead (warn_prepare) shows the old codes: the next drawing makes a new one.
 	rm -f "$STATE/warnpop.band"
 	eval "$res"
-	log "warn: via $via, area=$key, $WARN_LOG; shown $WARN_N: ${WARN1_LEVEL:-} ${WARN1_TYPE:-} ${WARN2_LEVEL:-} ${WARN2_TYPE:-}"
+	log "warn: via $via, area=$key, $WARN_LOG; shown $WARN_N: ${WARN1_LEVEL:-} ${WARN1_TYPE:-} ${WARN2_LEVEL:-} ${WARN2_TYPE:-} în $(($(date +%s) - wt0)) s"
 	return 0
 }
 
@@ -1819,6 +1883,11 @@ draw_warn_band() {
 	wlab="$wlab · $(warn_type_up "$wty")"
 	[ "$wn" -gt 1 ] && wlab="$wlab +$((wn - 1))"
 	wper="$(warn_day "$wfr") – $(warn_day "$wun")"
+	# Warnings fetched over 2 hours ago (MeteoAlarm not answering): a discreet note.
+	wage=$(warn_age_h)
+	if [ -n "$wage" ]; then
+		if [ "$UI_LANG" = en ]; then wper="$wper · old $wage h"; else wper="$wper · vechi $wage h"; fi
+	fi
 	wb=1
 	[ "$wlv" -ge 2 ] && wb=2
 	fb_image "$DIR/ui/p-avert-$wb.png" 40 492 678 56
@@ -1948,6 +2017,11 @@ draw_warn_band_l() {
 	wlab="$wlab · $(warn_type_up "$wty")"
 	[ "$wn" -gt 1 ] && wlab="$wlab +$((wn - 1))"
 	wper="$(warn_day "$wfr") – $(warn_day "$wun")"
+	# Warnings fetched over 2 hours ago (MeteoAlarm not answering): a discreet note.
+	wage=$(warn_age_h)
+	if [ -n "$wage" ]; then
+		if [ "$UI_LANG" = en ]; then wper="$wper · old $wage h"; else wper="$wper · vechi $wage h"; fi
+	fi
 	wb=1
 	[ "$wlv" -ge 2 ] && wb=2
 	fb_image "$DIR/ui/l-avert-$wb.png" 56 56 424 74
@@ -2465,12 +2539,41 @@ prepare_now() {
 # Signature of what the screen shows, without the "updated" time, the battery and the clock
 # (those are redrawn on their own): the weather, warnings, air, pollen, the settings and the
 # hour (the rain boxes follow it). Two equal signatures: a full redraw would draw the same.
+#
+# 2.070: the Kindle's BusyBox has no cksum (the signature was always empty, so a changed screen
+# was never noticed). The text is hashed with md5sum or sha1sum, whichever exists (looked for
+# once, with command -v: no "not found" in the log); with neither, the text itself is compared.
+SIG_CMD=""
+sig_probe() {
+	SIG_CMD=none
+	for sp in md5sum sha1sum; do
+		if command -v "$sp" >/dev/null 2>&1; then SIG_CMD=$sp; break; fi
+	done
+}
+
+# The age in whole hours of the saved warnings when it is 2 or more; nothing otherwise (or when
+# the age is not known: warnings saved by an older version).
+warn_age_h() {
+	wa_at=$(sed -n 's/^WARN_AT=//p' "$WARN_ENV" 2>/dev/null)
+	case $wa_at in '' | *[!0-9]*) return 0 ;; esac
+	wa_h=$((($(date +%s) - wa_at) / 3600))
+	[ "$wa_h" -ge 2 ] && echo "$wa_h"
+	return 0
+}
+
 screen_sig() {
-	SCREEN_SIG=$({
+	[ -n "$SIG_CMD" ] || sig_probe
+	ss_txt=$({
 		grep -v '^W_FETCHED=' "$WEATHER_ENV" 2>/dev/null
-		cat "$WARN_ENV" "$POLLEN_ENV" "$STATE/moon.env" "$STATE/orient" "$STATE/rota" "$DIR"/*.sel 2>/dev/null
-		echo "$ORIENT $(date +%H%j) $ST_OFFLINE $(cat "$STATE/lowbatt" 2>/dev/null)"
-	} | cksum)
+		grep -v '^WARN_AT=' "$WARN_ENV" 2>/dev/null
+		cat "$POLLEN_ENV" "$STATE/moon.env" "$STATE/orient" "$STATE/rota" "$DIR"/*.sel 2>/dev/null
+		echo "$ORIENT $(date +%H%j) $ST_OFFLINE $(cat "$STATE/lowbatt" 2>/dev/null) warnage=$(warn_age_h)"
+	})
+	if [ "$SIG_CMD" = none ]; then
+		SCREEN_SIG=$ss_txt
+	else
+		SCREEN_SIG=$(echo "$ss_txt" | $SIG_CMD | cut -c1-40)
+	fi
 }
 
 # 0 when a full redraw is due: the screen content changed since the last one, or it is long
@@ -2479,8 +2582,10 @@ screen_sig() {
 screen_changed() {
 	read_status
 	screen_sig
+	SC_FLASH=0
 	[ "$SCREEN_SIG" != "$LAST_SIG" ] && return 0
-	[ "${GHOST_HOURS:-6}" -gt 0 ] && [ $(($(date +%s) - ${LAST_FLASH:-0})) -ge $((${GHOST_HOURS:-6} * 3600)) ] && return 0
+	# Long since the last flash: SC_FLASH=1 (the caller draws with the black flash).
+	[ "${GHOST_HOURS:-6}" -gt 0 ] && [ $(($(date +%s) - ${LAST_FLASH:-0})) -ge $((${GHOST_HOURS:-6} * 3600)) ] && { SC_FLASH=1; return 0; }
 	return 1
 }
 
@@ -3532,7 +3637,7 @@ menu_action() {
 	p)
 		# Protecție 80% on or off; applied at once (charging back on when turned off).
 		if [ "$(cat "$PROTECT_SEL" 2>/dev/null)" = 0 ]; then echo 1 >"$PROTECT_SEL"; else echo 0 >"$PROTECT_SEL"; fi
-		charge_guard
+		charge_guard force
 		want_redraw
 		;;
 	*)
@@ -3789,7 +3894,8 @@ charge_log() {
 	fi
 }
 charge_set() {
-	echo "$1" >"$CHG_SW" 2>/dev/null
+	# Only written when the value differs (2.070).
+	[ "$(cat "$CHG_SW" 2>/dev/null)" = "$1" ] || echo "$1" >"$CHG_SW" 2>/dev/null
 	charge_log "charge: $2, switch $1 (reads $(cat "$CHG_SW" 2>/dev/null)), battery ${cg_cap:-?}%"
 }
 
@@ -3800,8 +3906,36 @@ charge_release() {
 	[ -w "$CHG_SW" ] && charge_set 1 "$1"
 }
 
+# 2.070. The PW1's driver sets the switch to 1 (charging) by itself every time the charger is
+# connected, and back to 0 when it is not (measured 12.12.2026: the socket connects for 2-12 s
+# and cuts for 2-8 s, all day; a 1 written while unplugged is lost). So the switch must be put to
+# 0 again after each connection, or the battery charges in those seconds (it climbed from 80% to
+# 100% on 12.12 as the old code only did it a moment later). The decision itself uses the
+# battery level only, with a hysteresis (CHARGE_LIMIT stop, CHARGE_RESUME start); the "connected"
+# signal no longer switches anything. A charger counts as away only after UNPLUG_SECS in a row.
+#   - at or over the limit: switch 0 at once (not held back by CHG_MIN_SWITCH_SECS);
+#   - between the limit and the resume level, protection on: if the driver put the switch back
+#     to 1, it is written 0 again (a "driver return", counted apart, not logged one by one);
+#   - at or under the resume level: charging back on, checked every CHG_CHECK_SECS (300 s) and
+#     at least CHG_MIN_SWITCH_SECS (900 s) after the last switch the app made;
+#   - charge_guard force (the menu turns the protection on or off): at once.
+# Counters (checks, switches made by the app, driver returns) go to the log once a day.
+CG_N=0 CG_M=0 CG_K=0 CG_DAY="" CG_CHECK_AT=0
+
+charge_day() {
+	cy_today=$(date +%Y-%m-%d)
+	if [ -n "$CG_DAY" ] && [ "$CG_DAY" != "$cy_today" ]; then
+		log "charge: azi $CG_N verificări, $CG_M comutări, $CG_K reveniri ale driverului ($CG_DAY)"
+		CG_N=0 CG_M=0 CG_K=0
+	fi
+	CG_DAY=$cy_today
+}
+
 charge_guard() {
 	[ -w "$CHG_SW" ] || return 0
+	cg_force=$1
+	cg_now=$(date +%s)
+	[ -n "$cg_force" ] || charge_day
 	cg_conn=$(cat "$CHG_CONN" 2>/dev/null)
 	cg_on=$(cat "$CHG_SW" 2>/dev/null)
 	cg_cap=$(cat "$CHG_CAP" 2>/dev/null)
@@ -3810,9 +3944,12 @@ charge_guard() {
 	case $cg_cap in '' | *[!0-9]*) return 0 ;; esac
 	cg_lim=${CHARGE_LIMIT:-80}
 	cg_res=${CHARGE_RESUME:-75}
-	if [ "$cg_conn" != 1 ]; then
+	# The charger counts as away only after UNPLUG_SECS without it (the socket cuts the current
+	# for a few seconds at a time). Then charging is given back, and a full charge once ends.
+	plug_track
+	cg_pa=$(cat "$STATE/plugged_at" 2>/dev/null)
+	if [ $((cg_now - ${cg_pa:-0})) -ge "${UNPLUG_SECS:-120}" ]; then
 		charge_release "unplugged"
-		# A full charge lasts until the charger is unplugged after it was plugged in.
 		if [ -f "$STATE/fullplugged" ]; then
 			rm -f "$STATE/fullplugged" "$FULL_SEL"
 			log "charge: unplugged after a full charge, protection back"
@@ -3828,16 +3965,38 @@ charge_guard() {
 		charge_release "full charge once"
 		return 0
 	fi
+	# The decision after the battery level is made every CHG_CHECK_SECS (300 s), or at once.
+	cg_due=0
+	if [ -n "$cg_force" ] || [ $((cg_now - CG_CHECK_AT)) -ge "${CHG_CHECK_SECS:-300}" ]; then
+		cg_due=1
+		CG_CHECK_AT=$cg_now
+		CG_N=$((CG_N + 1))
+	fi
 	if [ "$cg_cap" -ge "$cg_lim" ]; then
-		touch "$STATE/protect"
-		[ "$cg_on" = 0 ] || charge_set 0 "at the limit (${cg_lim}%)"
+		if [ ! -f "$STATE/protect" ]; then
+			touch "$STATE/protect"
+			echo "$cg_now" >"$STATE/cg_sw_at"
+			CG_M=$((CG_M + 1))
+			charge_set 0 "at the limit (${cg_lim}%)"
+		elif [ "$cg_on" = 1 ]; then
+			# The driver switched charging back on (a new connection): off again, at once.
+			echo 0 >"$CHG_SW" 2>/dev/null
+			CG_K=$((CG_K + 1))
+		fi
 	elif [ -f "$STATE/protect" ]; then
 		if [ "$cg_cap" -le "$cg_res" ]; then
-			charge_release "down to ${cg_res}%"
-		elif [ "$cg_on" != 0 ]; then
-			# Between the two the driver may switch charging back on (it restarts a full
-			# battery by itself): keep it off until CHARGE_RESUME.
-			charge_set 0 "kept off (driver switched it on)"
+			if [ "$cg_due" = 1 ]; then
+				cg_last=$(cat "$STATE/cg_sw_at" 2>/dev/null)
+				if [ -n "$cg_force" ] || [ $((cg_now - ${cg_last:-0})) -ge "${CHG_MIN_SWITCH_SECS:-900}" ]; then
+					echo "$cg_now" >"$STATE/cg_sw_at"
+					CG_M=$((CG_M + 1))
+					charge_release "down to ${cg_res}%"
+				fi
+			fi
+		elif [ "$cg_on" = 1 ]; then
+			# Between the two levels: keep it off until CHARGE_RESUME.
+			echo 0 >"$CHG_SW" 2>/dev/null
+			CG_K=$((CG_K + 1))
 		fi
 	fi
 }
@@ -3867,7 +4026,7 @@ run() {
 	# Left over from an app that did not stop cleanly: charging back on first.
 	charge_release "left over at start"
 	rm -f "$STATE/fullplugged"
-	rm -f "$STATE/redraw" "$STATE/softdraw" "$STATE/fetchnow" "$STATE/layoutreq" "$STATE/lightidx" "$STATE/picker" "$STATE/refetch" "$STATE/menu" "$STATE/fetching" "$STATE/drawing" "$STATE/under.fb" "$STATE/clockdraw" "$STATE/menuorder" "$STATE/wifirestart" "$STATE/lowbatt" "$STATE/chg_shown" "$STATE/chg_raw" "$STATE/chg_since"
+	rm -f "$STATE/redraw" "$STATE/softdraw" "$STATE/fetchnow" "$STATE/layoutreq" "$STATE/lightidx" "$STATE/picker" "$STATE/refetch" "$STATE/menu" "$STATE/fetching" "$STATE/drawing" "$STATE/under.fb" "$STATE/clockdraw" "$STATE/menuorder" "$STATE/wifirestart" "$STATE/lowbatt" "$STATE/chg_shown" "$STATE/chg_raw" "$STATE/chg_since" "$STATE/cg_sw_at"
 	load_city
 	recent_init
 	echo "$NATIVE_ROTA" >"$STATE/rota"
@@ -3903,8 +4062,9 @@ run() {
 	EVENT_PID=$!
 
 	last_fetch=0
-	last_warn=0
-	last_pollen=0
+	next_warn=0 # warnings and air: after the first weather (see extras_round)
+	next_pollen=0
+	warn_fail=0
 	last_ntp=0
 	last_wifi=0
 	fail_n=0
@@ -3951,8 +4111,7 @@ run() {
 		if [ "$now" -ge "$next_fetch" ]; then
 			# A new forecast with the same values on the screen: no redraw (the "updated"
 			# time is a status text, redrawn on its own).
-			fetch_round && { [ -f "$STATE/picker" ] || [ -f "$STATE/menu" ] ||
-				{ if screen_changed; then draw 0; elif box_changed; then draw_box; else draw_partial; fi; }; }
+			fetch_round && redraw_after_fetch
 		fi
 
 		charge_guard
@@ -4015,10 +4174,12 @@ run() {
 				rm -f "$STATE/fetching"
 				[ -f "$STATE/picker" ] || draw 0
 			elif [ "$(date +%s)" -ge "$next_fetch" ]; then
-				# A retry due within this minute (15 s apart).
-				if fetch_round all; then
-					[ -f "$STATE/picker" ] || [ -f "$STATE/menu" ] || draw 1
-				fi
+				# The weather (or a retry, 15 s apart) is due within this minute. 2.070: the
+				# weather only, drawn at once without a flash unless it changed what the
+				# screen shows; the warnings follow (extras_round, next second).
+				fetch_round && redraw_after_fetch
+			elif extras_due; then
+				extras_round
 			elif [ -f "$STATE/clockdraw" ]; then
 				# A pop-up closed and the screen under it came back: the clock may be old.
 				rm -f "$STATE/clockdraw"
@@ -4041,6 +4202,7 @@ shutdown() {
 	trap '' TERM INT HUP
 	log "stop"
 	# Charging is never left off after the app.
+	[ -n "$CG_DAY" ] && log "charge: azi $CG_N verificări, $CG_M comutări, $CG_K reveniri ale driverului ($CG_DAY, până la oprire)"
 	charge_release "app stops"
 	# Children: the minute sleep, the power-button watcher (plus its dd) and the powerd
 	# event watcher (plus its lipc-wait-event). When started via setsid we lead our own

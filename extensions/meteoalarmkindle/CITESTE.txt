@@ -1,4 +1,4 @@
-METEO ALARM KINDLE: ceas, vreme și avertizări pentru Kindle Paperwhite 1 (v2.069)
+METEO ALARM KINDLE: ceas, vreme și avertizări pentru Kindle Paperwhite 1 (v2.070)
 
 Instalare: copiază folderul "extensions" în rădăcina Kindle-ului (Replace).
 Pornire: KUAL > Meteo Alarm Kindle > alege varianta.
@@ -6,6 +6,22 @@ Dacă ai avut o versiune până la v2.051: șterge folderul extensions/rekindle.
 aplicația nouă preia de acolo orașul, °C/°F, 12/24h și limba.
 
 Variante: vreme simplă sau 5 zile, în portret sau peisaj.
+
+Noutăți v2.070 (avertizări, protecția bateriei, ecran):
+- Avertizările MeteoAlarm se cer o dată la WARN_MINUTES (30), nu la fiecare rundă de vreme. Vremea
+  apare întâi pe ecran, apoi se cer avertizările; ecranul se redesenează doar dacă s-a schimbat
+  ceva. Dacă MeteoAlarm nu răspunde: o reîncercare după 5 minute, apoi iar la 30. Avertizările
+  vechi rămân pe ecran; după 2 ore primesc o mențiune mică „vechi 3 h”. În jurnal: „warn: … în N s”.
+- Ecranul se redesenează complet când se schimbă vremea, avertizările, setările sau ora; clipirea
+  neagră vine doar după GHOST_HOURS (6 h) fără una. Înainte semnătura ecranului nu mergea pe
+  Kindle (lipsea cksum) și schimbările nu erau observate.
+- Protecția bateriei pe o priză care taie curentul: decide doar procentul (oprește la 80%, reia la
+  75%, între ele nimic). Semnalul „conectat” nu mai schimbă nimic. Driverul pornește singur
+  încărcarea la fiecare reconectare a prizei; aplicația o oprește din nou imediat (în jurnal:
+  „reveniri ale driverului”). Reluarea la 75% se verifică la 5 minute (CHG_CHECK_SECS) și nu mai
+  des de 15 minute după ultima comutare (CHG_MIN_SWITCH_SECS). Încărcătorul e „scos” doar după
+  2 minute fără curent (UNPLUG_SECS); doar atunci se termină „Încarcă o dată la 100%”.
+- În jurnal, o dată pe zi: „charge: azi N verificări, M comutări, K reveniri ale driverului”.
 
 Noutăți v2.069 (ecran nou, iconuri noi):
 - Iconuri noi de vreme (14): senin zi/noapte, parțial zi/noapte, înnorat, ceață, burniță, ploaie,

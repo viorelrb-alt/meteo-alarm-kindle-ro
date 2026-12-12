@@ -1,4 +1,4 @@
-# Meteo Alarm Kindle: changelog (latest: v2.069)
+# Meteo Alarm Kindle: changelog (latest: v2.070)
 
 Weather clock with MeteoAlarm warnings for the Kindle Paperwhite 1: a KUAL extension (shell
 script + FBInk). It runs through KUAL (Kindle Unified Application Launcher) and grew out of
@@ -7,8 +7,41 @@ Weather, UV index, air quality and pollen from Open-Meteo (MET Norway as the fal
 
 ## Version
 
-2.069: new weather icons (14) and redesigned portrait and landscape screens; hail for codes 96/99, strong wind for gusts of 50 km/h or more (also for the next days); pressure trend over 4 h; a landscape box that rotates between sun, moon, air quality and pollen. 2.068: rain in 3-hour boxes shaped like the day boxes (only the wet ones, the next days fill the rest); false taps during a full screen refresh and on the top edge are ignored (one closed the app). 2.067: landscape with codes: temperature and icon centred side by side under the codes; Pressure box says what the next 4 hours bring; one rounded status box for "Protecție baterie ON" / charging / charge me. 2.066: Protecție 80% (battery care on the charger). 2.065: the 12-hour precipitation chart becomes 12 small hourly boxes (hour, probability, amount), titled PLOI or ZĂPADĂ. 2.064: codes of the same color in one box, one details bubble for all codes that shows at once and closes by itself after 5 s. 2.063: MET Norway fallback forecast, automatic Wi-Fi restart and slower retries without network, warnings of the same color and period in one box with a details bubble, 5-day log with a separate file of unsolved errors. 2.062: UV index from the air quality service (humidity without it), moon / pressure / air quality boxes, low-battery light blink and pause. 2.061: portrait no-codes layout side by side, ☰ menu order, fixes from the 2.06 log. 2.06: menus close at once, Kobo-style light bar, battery text fix, version in the log. 2.055: larger box titles, separate boxes, capitals for the info lines, icon fixes. 2.054: no-codes layout, "now" marker, light panel fixes. 2.053: faster city picker, pressed buttons, larger light panel. 2.052: renamed to Meteo Alarm Kindle. 2.051: small design fixes. 2.05: layout fixes after the second Kindle test. 2.04: Back / Close / Next row in the city picker. 2.03: the city picker is a speech bubble. 2.02: fixes from the first test on the Kindle. 2.01 was the first release of the new interface (2.xx).
+2.070: warnings asked for once every WARN_MINUTES (not at every weather round), the weather drawn before them, a screen signature that works on the Kindle (no cksum), a charge protection that follows the battery level and answers each new connection of the socket. 2.069: new weather icons (14) and redesigned portrait and landscape screens; hail for codes 96/99, strong wind for gusts of 50 km/h or more (also for the next days); pressure trend over 4 h; a landscape box that rotates between sun, moon, air quality and pollen. 2.068: rain in 3-hour boxes shaped like the day boxes (only the wet ones, the next days fill the rest); false taps during a full screen refresh and on the top edge are ignored (one closed the app). 2.067: landscape with codes: temperature and icon centred side by side under the codes; Pressure box says what the next 4 hours bring; one rounded status box for "Protecție baterie ON" / charging / charge me. 2.066: Protecție 80% (battery care on the charger). 2.065: the 12-hour precipitation chart becomes 12 small hourly boxes (hour, probability, amount), titled PLOI or ZĂPADĂ. 2.064: codes of the same color in one box, one details bubble for all codes that shows at once and closes by itself after 5 s. 2.063: MET Norway fallback forecast, automatic Wi-Fi restart and slower retries without network, warnings of the same color and period in one box with a details bubble, 5-day log with a separate file of unsolved errors. 2.062: UV index from the air quality service (humidity without it), moon / pressure / air quality boxes, low-battery light blink and pause. 2.061: portrait no-codes layout side by side, ☰ menu order, fixes from the 2.06 log. 2.06: menus close at once, Kobo-style light bar, battery text fix, version in the log. 2.055: larger box titles, separate boxes, capitals for the info lines, icon fixes. 2.054: no-codes layout, "now" marker, light panel fixes. 2.053: faster city picker, pressed buttons, larger light panel. 2.052: renamed to Meteo Alarm Kindle. 2.051: small design fixes. 2.05: layout fixes after the second Kindle test. 2.04: Back / Close / Next row in the city picker. 2.03: the city picker is a speech bubble. 2.02: fixes from the first test on the Kindle. 2.01 was the first release of the new interface (2.xx).
 The 1.xx series is the old interface (last: 1.35).
+
+## What is new in 2.070
+
+Found in the log of 6-12 December 2026 (17,072 lines of v2.069):
+
+- **Warnings once per period.** The weather round asked for the warnings and the air quality every
+  time (~70 requests a day instead of 48; a retry branch called `fetch_round all`) and then drew
+  a black-flash full redraw. Now `fetch_round` fetches the weather only and draws it at once
+  (a full redraw only when something on the screen changed). The warnings follow, every
+  `WARN_MINUTES` (30): `extras_round`, with its own `next_warn`. After a failure: one retry in
+  5 minutes, then back to `WARN_MINUTES`. `fetch_round all` remains for a new city, a manual
+  refresh and the network coming back.
+- **Slow MeteoAlarm.** The feed answered in 12 s (median) to 44 s and 37 of 70 requests failed on
+  12 December. Time-out 15 s when warnings are saved (30 s when not); HTTPS is tried only if
+  HTTP did not time out. The old warnings stay on the screen; over 2 hours old they get a note
+  ("vechi 3 h" / "old 3 h") after the period. The log says `warn: … în N s`, also on failure.
+- **Screen signature without cksum.** BusyBox on the Kindle has no `cksum`: the signature was
+  always empty and `screen_changed` never saw a change ("cksum: not found" 1,341 times).
+  Now md5sum, else sha1sum, else the text itself is compared (looked for once with
+  `command -v`). A full redraw when the weather, the warnings, the air, the settings or the hour
+  change; the black flash only after `GHOST_HOURS` without one.
+- **Charge protection on a socket that cuts the current.** Measured on the Kindle on 12 December:
+  the driver sets the charging switch to 1 at every connection (2-12 s on, 2-8 s off, all day),
+  and to 0 when disconnected (a 1 written then is lost). v2.069 wrote 1 on each cut and 0 on
+  each return (17,345 changes on 12 December) and the battery rose from 80% to 100%. Now: the
+  decision uses the battery level only (80% stop, 75% resume, nothing between); "connected"
+  switches nothing; the switch is put to 0 again right after each connection when the driver
+  turned it on (counted as a "driver return", not logged one by one); charging resumes at 75% at
+  most every `CHG_CHECK_SECS` (300 s) and not sooner than `CHG_MIN_SWITCH_SECS` (900 s) after the
+  last switch; the charger counts as away (full charge once ends, charging given back) only
+  after `UNPLUG_SECS` (120 s) in a row. The message on the screen (`CHG_STABLE_SECS`), the log
+  (`CHG_LOG_SECS`), the thresholds and `GHOST_HOURS` are unchanged.
+- **Log:** once a day `charge: azi N verificări, M comutări, K reveniri ale driverului`.
 
 ## What is new in 2.069
 
